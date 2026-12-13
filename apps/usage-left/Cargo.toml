@@ -1,0 +1,24 @@
+[package]
+name = "usage-left"
+description = "CLI tool to inspect remaining AI subscription usage, rolling/weekly limits, and reset times"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "usage-left"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+usage-left-core.workspace = true
+
+[lints]
+workspace = true
