@@ -33,7 +33,8 @@ pub async fn fetch(client: &Client, config: &FetchConfig) -> ProviderReport {
         .copilot_usage_url_override
         .as_deref()
         .unwrap_or(DEFAULT_COPILOT_USAGE_URL);
-    let mut saw_expired = false;
+    let mut expired_source: Option<String> = None;
+    let mut expired_error: Option<String> = None;
     let mut last_source: Option<String> = None;
     let mut last_error: Option<String> = None;
     let mut idx = 0;
@@ -68,15 +69,12 @@ pub async fn fetch(client: &Client, config: &FetchConfig) -> ProviderReport {
                             last_error = Some(err);
                         }
                     }
-                } else if status.as_u16() == 401 || status.as_u16() == 403 {
-                    if status.as_u16() == 401 {
-                        saw_expired = true;
-                    }
+                } else if status.as_u16() == 401 {
+                    let err = format!("HTTP 401 unauthorized: {}", summarize_error_body(&body));
+                    expired_source = Some(cred.source.clone());
+                    expired_error = Some(err.clone());
                     last_source = Some(cred.source.clone());
-                    last_error = Some(format!(
-                        "HTTP 401 unauthorized: {}",
-                        summarize_error_body(&body)
-                    ));
+                    last_error = Some(err);
                 } else {
                     last_source = Some(cred.source.clone());
                     last_error = Some(format!(
@@ -101,11 +99,12 @@ pub async fn fetch(client: &Client, config: &FetchConfig) -> ProviderReport {
             }
         }
     }
-    if saw_expired {
+    // TokenExpired only if the last failure was that 401, not a later non-401.
+    if expired_error.is_some() && last_error == expired_error {
         ProviderReport::token_expired(
             ProviderId::Copilot,
-            last_source,
-            last_error.unwrap_or_else(|| "GitHub Copilot token expired".to_owned()),
+            expired_source,
+            expired_error.unwrap_or_else(|| "GitHub Copilot token expired".to_owned()),
         )
     } else {
         ProviderReport::error(

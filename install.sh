@@ -7,7 +7,7 @@
 # rejects symlinks / hardlinks / path traversal, and never edits shell profiles.
 #
 #   curl -fsSL https://raw.githubusercontent.com/neotales/usage-left/dev/install.sh | bash
-#   USAGE_LEFT_VERSION=v0.0.0-alpha.0 USAGE_LEFT_INSTALL_DIR=~/.local bash install.sh
+#   USAGE_LEFT_VERSION=v0.0.0-alpha.1 USAGE_LEFT_INSTALL_DIR=~/.local bash install.sh
 
 set -euo pipefail
 set -f
@@ -57,7 +57,7 @@ Runs on Linux, macOS, and Windows Git Bash / MSYS2 / Cygwin (bash 3.2+).
 Verifies SHA256SUMS.txt before extracting. Never modifies shell profiles.
 
 Options:
-  -v, --version <tag>       Release tag (e.g. v0.0.0-alpha.0 or 0.0.0-alpha.0).
+  -v, --version <tag>       Release tag (e.g. v0.0.0-alpha.1 or 0.0.0-alpha.1).
                             Default: latest.txt
   -d, --install-dir <dir>   Install prefix (default: ~/.local)
   --libc <glibc|musl>       Linux libc flavor (default: auto-detect)
@@ -76,7 +76,7 @@ Environment overrides:
 
 Examples:
   curl -fsSL https://raw.githubusercontent.com/neotales/usage-left/dev/install.sh | bash
-  curl -fsSL https://raw.githubusercontent.com/neotales/usage-left/dev/install.sh | bash -s -- --version v0.0.0-alpha.0
+  curl -fsSL https://raw.githubusercontent.com/neotales/usage-left/dev/install.sh | bash -s -- --version v0.0.0-alpha.1
 EOF
 }
 

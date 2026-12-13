@@ -669,3 +669,40 @@ fn claude_extra_usage_treats_cents_consistently_and_clamps_negative() {
     assert!((report.budgets[0].limit_usd - 5.0).abs() < 0.01);
     assert!((report.budgets[0].spent_usd - 0.0).abs() < 0.01);
 }
+
+#[tokio::test]
+async fn copilot_http_403_is_error_not_token_expired() {
+    let routes = HashMap::from([(
+        "/copilot_internal/user".to_owned(),
+        MockResponse {
+            status: 403,
+            body: r#"{"message":"Forbidden"}"#.to_owned(),
+        },
+    )]);
+    let (base_url, server_handle) = spawn_mock_http(routes).await;
+    let dir = TempDir::new().unwrap();
+    let copilot_hosts = dir.path().join("hosts.json");
+    fs::write(
+        &copilot_hosts,
+        r#"{"github.com":{"oauth_token":"tok_copilot_test"}}"#,
+    )
+    .unwrap();
+
+    let mut config = FetchConfig::default();
+    config.timeout = Duration::from_secs(5);
+    config.copilot_hosts_path = Some(copilot_hosts);
+    config.copilot_usage_url_override = Some(format!("{base_url}/copilot_internal/user"));
+    config.gh_bin = Some(dir.path().join("missing_gh_bin"));
+    config.skip_env = true;
+    config.skip_gh_cli_fallback = true;
+
+    let report = copilot::fetch(&reqwest::Client::new(), &config).await;
+    server_handle.abort();
+
+    assert_eq!(report.provider, ProviderId::Copilot);
+    assert_eq!(report.status, ProviderStatus::Error);
+    assert_ne!(report.status, ProviderStatus::TokenExpired);
+    let err = report.error.as_deref().unwrap_or_default();
+    assert!(err.contains("HTTP 403"), "{err}");
+    assert!(!err.contains("401"), "{err}");
+}

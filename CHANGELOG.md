@@ -4,6 +4,14 @@ All notable changes to `usage-left` are documented here.
 
 ## v0.0.0-alpha.1 (2026-12-13)
 
+### Changed (Breaking / Public Surface)
+
+- `usage_left_core::FetchConfig` is now `#[non_exhaustive]` and gained 11 fields (`include_raw`, provider auth paths, URL overrides, `skip_gh_cli_fallback`); construct it via `FetchConfig::default()` and mutate fields rather than struct literals.
+- `usage_left_core::ProviderId` gained 5 variants (`Claude`, `Cursor`, `Copilot`, `OpenRouter`, `DeepSeek`); exhaustive matches on `ProviderId` must handle the new variants.
+- `usage_left_core::ProviderReport` gained `pub raw: Option<serde_json::Value>` (sanitized raw upstream JSON, populated when `FetchConfig::include_raw` is enabled).
+- JSON output envelope now includes `"schema_version": "1"`.
+- Default CLI runs with no explicit provider target hide `NotConfigured` providers unless `--all` is passed (or all providers are `NotConfigured`).
+
 ### Added
 
 - Provider fetchers for Claude / Anthropic subscriptions (`api.anthropic.com/api/oauth/usage`), Cursor (`DashboardService/GetCurrentPeriodUsage`), GitHub Copilot (`copilot_internal/user`, with `gh auth token` fallback), OpenRouter API keys, and DeepSeek API prepaid balances — 10 providers total alongside OpenCode Go, OpenCode Console, Gemini, OpenAI, and xAI.

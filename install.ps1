@@ -39,7 +39,7 @@ Windows: PowerShell 5.1+ and 7+. Linux / macOS: PowerShell 7+.
 Downloads use HTTPS (TLS 1.2+) and verify SHA256SUMS.txt before extraction.
 
 Options:
-  -Version <tag>         Release tag (e.g. v0.0.0-alpha.0 or 0.0.0-alpha.0).
+  -Version <tag>         Release tag (e.g. v0.0.0-alpha.1 or 0.0.0-alpha.1).
                          Default: latest.txt
   -InstallDir <dir>      Install prefix (default: $HOME\.usage-left on Windows, ~/.local on Unix)
   -Libc <glibc|musl>     Linux libc flavor (default: auto-detect)
@@ -58,7 +58,7 @@ Environment overrides:
 
 Examples:
   irm https://raw.githubusercontent.com/neotales/usage-left/dev/install.ps1 | iex
-  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/neotales/usage-left/dev/install.ps1))) -Version v0.0.0-alpha.0
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/neotales/usage-left/dev/install.ps1))) -Version v0.0.0-alpha.1
 '@
 }
 
