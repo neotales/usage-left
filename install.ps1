@@ -1,0 +1,354 @@
+<#
+.SYNOPSIS
+  Install usage-left from GitHub Releases.
+.DESCRIPTION
+  Supports Windows (PowerShell 5.1+ and 7+) as well as Linux and macOS (PowerShell 7+).
+  Downloads over HTTPS (TLS 1.2+), verifies SHA256SUMS.txt before extraction, rejects
+  zip-slip paths and symlinks, installs to <InstallDir>\bin\usage-left.exe (or /bin/usage-left),
+  and optionally updates the Windows User Path without expanding %VAR% entries.
+#>
+[CmdletBinding()]
+param(
+  [string]$Version,
+  [string]$InstallDir,
+  [ValidateSet('', 'glibc', 'musl')]
+  [string]$Libc = '',
+  [string]$ReleaseBase,
+  [string]$LatestUrl,
+  [switch]$NoModifyPath,
+  [switch]$Help
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+$DefaultReleaseBase = 'https://github.com/neotales/usage-left/releases/download'
+$DefaultLatestUrl = 'https://raw.githubusercontent.com/neotales/usage-left/dev/latest.txt'
+$BinName = 'usage-left'
+$MaxTagLen = 80
+$MaxArchiveBytes = 104857600
+$MaxExtractedBytes = 134217728
+$MaxEntries = 256
+
+function Write-Usage {
+  Write-Host @'
+Usage: install.ps1 [options]
+
+Install usage-left from GitHub Releases into <InstallDir>/bin.
+Windows: PowerShell 5.1+ and 7+. Linux / macOS: PowerShell 7+.
+Downloads use HTTPS (TLS 1.2+) and verify SHA256SUMS.txt before extraction.
+
+Options:
+  -Version <tag>         Release tag (e.g. v0.0.0-alpha.0 or 0.0.0-alpha.0).
+                         Default: latest.txt
+  -InstallDir <dir>      Install prefix (default: $HOME\.usage-left on Windows, ~/.local on Unix)
+  -Libc <glibc|musl>     Linux libc flavor (default: auto-detect)
+  -ReleaseBase <url>     Override release download base URL
+  -LatestUrl <url>       Override latest.txt URL
+  -NoModifyPath          Do not modify User Path (Windows) or print PATH hint (Unix)
+  -Help                  Show this help and exit
+
+Environment overrides:
+  USAGE_LEFT_VERSION          Same as -Version
+  USAGE_LEFT_INSTALL_DIR      Same as -InstallDir
+  USAGE_LEFT_LIBC             Same as -Libc (glibc or musl)
+  USAGE_LEFT_RELEASE_BASE     Same as -ReleaseBase
+  USAGE_LEFT_LATEST_URL       Same as -LatestUrl
+  USAGE_LEFT_NO_MODIFY_PATH=1 Same as -NoModifyPath
+
+Examples:
+  irm https://raw.githubusercontent.com/neotales/usage-left/dev/install.ps1 | iex
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/neotales/usage-left/dev/install.ps1))) -Version v0.0.0-alpha.0
+'@
+}
+
+function Test-OnWindows {
+  if ($env:OS -eq 'Windows_NT') { return $true }
+  if ($PSVersionTable.PSEdition -eq 'Desktop') { return $true }
+  $isWin = Get-Variable -Name IsWindows -ErrorAction SilentlyContinue
+  return ($null -ne $isWin -and [bool]$isWin.Value)
+}
+
+function Enable-Tls12 {
+  $protocols = [Net.SecurityProtocolType]::Tls12
+  foreach ($name in [enum]::GetNames([Net.SecurityProtocolType])) {
+    if ($name -eq 'Tls13') {
+      $protocols = $protocols -bor [Net.SecurityProtocolType]::Tls13
+    }
+  }
+  [Net.ServicePointManager]::SecurityProtocol = $protocols
+}
+
+function Assert-SafeUrl([string]$Url) {
+  if ($Url -match '^https://') { return }
+  if ($Url -match '^http://(127\.0\.0\.1|localhost)(:\d+)?/') { return }
+  throw "usage-left: refusing non-HTTPS URL: $Url"
+}
+
+function Invoke-DownloadFile([string]$Url, [string]$OutFile, [int64]$MaxBytes) {
+  Assert-SafeUrl $Url
+  $params = @{
+    Uri     = $Url
+    OutFile = $OutFile
+  }
+  if ($PSVersionTable.PSVersion.Major -lt 6) {
+    $params['UseBasicParsing'] = $true
+  }
+  Invoke-WebRequest @params
+  $len = (Get-Item -LiteralPath $OutFile).Length
+  if ($len -gt $MaxBytes) {
+    throw "usage-left: downloaded file from $Url exceeds size limit ($MaxBytes bytes)"
+  }
+}
+
+function Resolve-Tag([string]$Raw) {
+  $trimmed = $Raw.Trim()
+  if ([string]::IsNullOrWhiteSpace($trimmed)) {
+    throw 'usage-left: release version is empty'
+  }
+  if ($trimmed.Length -gt $MaxTagLen) {
+    throw 'usage-left: release version is too long'
+  }
+  if (-not $trimmed.StartsWith('v')) {
+    $trimmed = "v$trimmed"
+  }
+  if ($trimmed -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
+    throw "usage-left: invalid release version: $trimmed"
+  }
+  return $trimmed
+}
+
+function Get-TargetInfo([bool]$OnWindows, [string]$LibcChoice) {
+  $os = ''
+  $ext = 'tar.gz'
+  $binSuffix = ''
+  if ($OnWindows) {
+    $os = 'windows'
+    $ext = 'zip'
+    $binSuffix = '.exe'
+  } elseif ($IsMacOS) {
+    $os = 'macos'
+  } else {
+    $os = 'linux'
+  }
+
+  $rawArch = ''
+  try {
+    $rawArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+  } catch {
+    $rawArch = $env:PROCESSOR_ARCHITECTURE
+  }
+
+  $arch = switch -Regex ($rawArch.ToLowerInvariant()) {
+    '^(x64|amd64|x86_64)$' { 'amd64' }
+    '^(x86|i686|i386)$'    { 'amd32' }
+    '^(arm64|aarch64)$'    { 'arm64' }
+    '^(arm|armv7.*)$'      { 'arm32' }
+    default { throw "usage-left: unsupported architecture: $rawArch" }
+  }
+
+  $libcSuffix = ''
+  if ($os -eq 'linux') {
+    $resolvedLibc = $LibcChoice
+    if ([string]::IsNullOrWhiteSpace($resolvedLibc)) {
+      if (Test-Path -LiteralPath '/etc/alpine-release') {
+        $resolvedLibc = 'musl'
+      } else {
+        $resolvedLibc = 'glibc'
+      }
+    }
+    if ($resolvedLibc -eq 'musl' -and $arch -ne 'amd64' -and $arch -ne 'arm64') {
+      throw "usage-left: musl artifacts are published for linux amd64/arm64; use -Libc glibc on $arch"
+    }
+    $libcSuffix = "-$resolvedLibc"
+  }
+
+  return @{
+    Os         = $os
+    Arch       = $arch
+    LibcSuffix = $libcSuffix
+    Ext        = $ext
+    BinSuffix  = $binSuffix
+  }
+}
+
+function Assert-Checksum([string]$SumsPath, [string]$ArchivePath, [string]$AssetName) {
+  $expected = $null
+  foreach ($line in Get-Content -LiteralPath $SumsPath) {
+    if ($line -match '^\s*([0-9A-Fa-f]{64})\s+\*?(.+?)\s*$') {
+      if ($Matches[2] -eq $AssetName) {
+        $expected = $Matches[1].ToLowerInvariant()
+        break
+      }
+    }
+  }
+  if (-not $expected) {
+    throw "usage-left: checksum for $AssetName not found in SHA256SUMS.txt"
+  }
+  $actual = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($actual -ne $expected) {
+    throw "usage-left: SHA-256 mismatch for $AssetName (expected $expected, got $actual)"
+  }
+}
+
+function Expand-SafeZip([string]$ZipPath, [string]$DestDir) {
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $destFull = [System.IO.Path]::GetFullPath($DestDir)
+  if (-not $destFull.EndsWith([System.IO.Path]::DirectorySeparatorChar)) {
+    $destFull += [System.IO.Path]::DirectorySeparatorChar
+  }
+
+  $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+  try {
+    if ($zip.Entries.Count -gt $MaxEntries) {
+      throw "usage-left: zip contains too many entries (>$MaxEntries)"
+    }
+    [int64]$totalBytes = 0
+    foreach ($entry in $zip.Entries) {
+      if ([string]::IsNullOrEmpty($entry.Name)) { continue }
+      $targetPath = [System.IO.Path]::GetFullPath((Join-Path $DestDir $entry.FullName))
+      if (-not $targetPath.StartsWith($destFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "usage-left: refusing unsafe zip path: $($entry.FullName)"
+      }
+      $totalBytes += $entry.Length
+      if ($totalBytes -gt $MaxExtractedBytes) {
+        throw "usage-left: extracted zip size exceeds cap ($MaxExtractedBytes bytes)"
+      }
+      $parent = [System.IO.Path]::GetDirectoryName($targetPath)
+      if (-not (Test-Path -LiteralPath $parent)) {
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+      }
+      $inStream = $entry.Open()
+      try {
+        $outStream = [System.IO.File]::Open($targetPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
+        try {
+          $inStream.CopyTo($outStream)
+        } finally {
+          $outStream.Dispose()
+        }
+      } finally {
+        $inStream.Dispose()
+      }
+    }
+  } finally {
+    $zip.Dispose()
+  }
+}
+
+function Add-WindowsUserPath([string]$BinDir) {
+  $keyPath = 'HKCU:\Environment'
+  $regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+  if ($null -eq $regKey) { return }
+  try {
+    $current = $regKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    $parts = @($current -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $normalizedTarget = $BinDir.TrimEnd('\')
+    foreach ($p in $parts) {
+      if ($p.TrimEnd('\').Equals($normalizedTarget, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return
+      }
+    }
+    $updated = if ([string]::IsNullOrEmpty($current)) { $BinDir } else { "$current;$BinDir" }
+    $regKey.SetValue('Path', $updated, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+    Write-Host "usage-left: added $BinDir to User Path (restart terminal to pick it up)"
+  } finally {
+    $regKey.Dispose()
+  }
+}
+
+if ($Help) {
+  Write-Usage
+  exit 0
+}
+
+$onWindows = Test-OnWindows
+Enable-Tls12
+
+if ([string]::IsNullOrWhiteSpace($Version)) { $Version = $env:USAGE_LEFT_VERSION }
+if ([string]::IsNullOrWhiteSpace($InstallDir)) { $InstallDir = $env:USAGE_LEFT_INSTALL_DIR }
+if ([string]::IsNullOrWhiteSpace($Libc)) { $Libc = $env:USAGE_LEFT_LIBC }
+if ([string]::IsNullOrWhiteSpace($ReleaseBase)) {
+  $ReleaseBase = if (-not [string]::IsNullOrWhiteSpace($env:USAGE_LEFT_RELEASE_BASE)) { $env:USAGE_LEFT_RELEASE_BASE } else { $DefaultReleaseBase }
+}
+if ([string]::IsNullOrWhiteSpace($LatestUrl)) {
+  $LatestUrl = if (-not [string]::IsNullOrWhiteSpace($env:USAGE_LEFT_LATEST_URL)) { $env:USAGE_LEFT_LATEST_URL } else { $DefaultLatestUrl }
+}
+if (-not $NoModifyPath -and ($env:USAGE_LEFT_NO_MODIFY_PATH -eq '1' -or $env:USAGE_LEFT_NO_MODIFY_PATH -eq 'true')) {
+  $NoModifyPath = $true
+}
+
+if ([string]::IsNullOrWhiteSpace($InstallDir)) {
+  $InstallDir = if ($onWindows) { Join-Path $HOME '.usage-left' } else { Join-Path $HOME '.local' }
+}
+
+$tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("usage-left-install-" + [System.Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+
+try {
+  if ([string]::IsNullOrWhiteSpace($Version)) {
+    $latestFile = Join-Path $tmpDir 'latest.txt'
+    Invoke-DownloadFile -Url $LatestUrl -OutFile $latestFile -MaxBytes 128
+    $Version = Get-Content -LiteralPath $latestFile -Raw
+  }
+
+  $tag = Resolve-Tag $Version
+  $bareVersion = $tag.Substring(1)
+  $target = Get-TargetInfo -OnWindows $onWindows -LibcChoice $Libc
+
+  $assetName = "$BinName-$bareVersion-$($target.Os)-$($target.Arch)$($target.LibcSuffix).$($target.Ext)"
+  $baseTrimmed = $ReleaseBase.TrimEnd('/')
+  $archiveUrl = "$baseTrimmed/$tag/$assetName"
+  $sumsUrl = "$baseTrimmed/$tag/SHA256SUMS.txt"
+
+  $sumsFile = Join-Path $tmpDir 'SHA256SUMS.txt'
+  $archiveFile = Join-Path $tmpDir $assetName
+  $extractDir = Join-Path $tmpDir 'extract'
+  New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+
+  Write-Host "usage-left: downloading $assetName ($tag)"
+  Invoke-DownloadFile -Url $sumsUrl -OutFile $sumsFile -MaxBytes 1048576
+  Invoke-DownloadFile -Url $archiveUrl -OutFile $archiveFile -MaxBytes $MaxArchiveBytes
+
+  Write-Host 'usage-left: verifying SHA-256 checksum'
+  Assert-Checksum -SumsPath $sumsFile -ArchivePath $archiveFile -AssetName $assetName
+
+  if ($onWindows -and (Get-Command Unblock-File -ErrorAction SilentlyContinue)) {
+    Unblock-File -LiteralPath $archiveFile -ErrorAction SilentlyContinue
+  }
+
+  if ($target.Ext -eq 'zip') {
+    Expand-SafeZip -ZipPath $archiveFile -DestDir $extractDir
+  } else {
+    & tar -xzf $archiveFile -C $extractDir
+    if ($LASTEXITCODE -ne 0) { throw "usage-left: tar extraction failed ($LASTEXITCODE)" }
+  }
+
+  $binFileName = "$BinName$($target.BinSuffix)"
+  $found = Get-ChildItem -LiteralPath $extractDir -Recurse -File -Filter $binFileName | Select-Object -First 1
+  if ($null -eq $found) {
+    throw "usage-left: expected binary '$binFileName' not found in archive"
+  }
+
+  $binDir = Join-Path $InstallDir 'bin'
+  New-Item -ItemType Directory -Path $binDir -Force | Out-Null
+  $destBin = Join-Path $binDir $binFileName
+  Copy-Item -LiteralPath $found.FullName -Destination $destBin -Force
+
+  if ($onWindows -and (Get-Command Unblock-File -ErrorAction SilentlyContinue)) {
+    Unblock-File -LiteralPath $destBin -ErrorAction SilentlyContinue
+  }
+
+  Write-Host "usage-left: installed $destBin ($tag)"
+
+  if (-not $NoModifyPath) {
+    if ($onWindows) {
+      Add-WindowsUserPath -BinDir $binDir
+    } else {
+      Write-Host "Add $binDir to your PATH: export PATH=`"$binDir:`$PATH`""
+    }
+  }
+} finally {
+  if (Test-Path -LiteralPath $tmpDir) {
+    Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}

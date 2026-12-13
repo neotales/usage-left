@@ -1,0 +1,407 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_TOOLCHAIN: "1.100.0"
+
+jobs:
+  verify:
+    name: Verify Tag, Checks, and Secrets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GITLEAKS_VERSION: "8.30.1"
+      GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify annotated tag, version consistency, and latest.txt
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git fetch --force --no-tags origin "+refs/tags/${TAG}:refs/tags/${TAG}"
+          obj_type=$(git cat-file -t "refs/tags/${TAG}")
+          if [ "${obj_type}" != "tag" ]; then
+            echo "::error::tag ${TAG} is '${obj_type}'; release builds require an annotated tag."
+            exit 1
+          fi
+          tag_commit=$(git rev-parse "refs/tags/${TAG}^{commit}")
+          if [ "${tag_commit}" != "${GITHUB_SHA}" ]; then
+            echo "::error::tag ${TAG} resolves to ${tag_commit}, expected ${GITHUB_SHA}."
+            exit 1
+          fi
+
+          git fetch --no-tags origin "+refs/heads/dev:refs/remotes/origin/dev"
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" refs/remotes/origin/dev; then
+            echo "::error::tagged commit ${GITHUB_SHA} is not an ancestor of origin/dev."
+            exit 1
+          fi
+
+          latest=$(tr -d '\r\n ' < latest.txt)
+          if [ "${latest}" != "${TAG}" ]; then
+            echo "::error::latest.txt (${latest}) does not match tag ${TAG}."
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          import os, sys, tomllib
+          with open("Cargo.toml", "rb") as f:
+              manifest = tomllib.load(f)
+          ver = manifest["workspace"]["package"]["version"]
+          tag = os.environ["TAG"]
+          if f"v{ver}" != tag:
+              sys.exit(f"Cargo.toml workspace version {ver} does not match tag {tag}")
+          print(f"Verified version {ver} matches tag {tag}")
+          PY
+
+      - name: Install pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal --component clippy,rustfmt
+          rustup default "${RUST_TOOLCHAIN}"
+
+      - name: Format, Clippy, and Test
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo test --locked --all-targets --all-features
+
+      - name: Scan repository history with gitleaks
+        run: |
+          set -euo pipefail
+          tmp_dir=$(mktemp -d)
+          trap 'rm -rf "${tmp_dir}"' EXIT
+          archive="${tmp_dir}/gitleaks.tar.gz"
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --proto '=https' --tlsv1.2 "${url}" -o "${archive}"
+          echo "${GITLEAKS_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "${archive}" -C "${tmp_dir}" gitleaks
+          "${tmp_dir}/gitleaks" git --no-banner --redact .
+
+  build:
+    name: Build & Smoke Test (${{ matrix.slug }})
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - slug: linux-amd64-glibc
+            target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            archive: tar.gz
+            cross: ""
+          - slug: linux-amd64-musl
+            target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+            archive: tar.gz
+            cross: musl
+          - slug: linux-amd32-glibc
+            target: i686-unknown-linux-gnu
+            os: ubuntu-24.04
+            archive: tar.gz
+            cross: i686
+          - slug: linux-arm32-glibc
+            target: armv7-unknown-linux-gnueabihf
+            os: ubuntu-24.04
+            archive: tar.gz
+            cross: armv7
+          - slug: linux-arm64-glibc
+            target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            archive: tar.gz
+            cross: ""
+          - slug: linux-arm64-musl
+            target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+            archive: tar.gz
+            cross: musl
+          - slug: windows-amd64
+            target: x86_64-pc-windows-msvc
+            os: windows-2022
+            archive: zip
+            cross: ""
+          - slug: windows-amd32
+            target: i686-pc-windows-msvc
+            os: windows-2022
+            archive: zip
+            cross: ""
+          - slug: windows-arm64
+            target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+            archive: zip
+            cross: ""
+          - slug: macos-amd64
+            target: x86_64-apple-darwin
+            os: macos-15
+            archive: tar.gz
+            cross: rosetta
+          - slug: macos-arm64
+            target: aarch64-apple-darwin
+            os: macos-15
+            archive: tar.gz
+            cross: ""
+    steps:
+      - name: Harden runner
+        if: runner.os == 'Linux'
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux cross/musl toolchains
+        if: runner.os == 'Linux' && matrix.cross != ''
+        shell: bash
+        env:
+          CROSS: ${{ matrix.cross }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          case "${CROSS}" in
+            musl)
+              sudo apt-get install -y --no-install-recommends musl-tools
+              ;;
+            i686)
+              sudo apt-get install -y --no-install-recommends gcc-i686-linux-gnu libc6-dev-i386-cross qemu-user
+              ;;
+            armv7)
+              sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
+              ;;
+          esac
+
+      - name: Ensure Rosetta 2 on macOS arm64 for amd64 smoke test
+        if: matrix.cross == 'rosetta'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! /usr/bin/pgrep -q oahd; then
+            softwareupdate --install-rosetta --agree-to-license || true
+          fi
+
+      - name: Install pinned Rust toolchain and target
+        shell: bash
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal
+          rustup default "${RUST_TOOLCHAIN}"
+          rustup target add "${MATRIX_TARGET}"
+
+      - name: Build release binary
+        shell: bash
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+          CROSS: ${{ matrix.cross }}
+        run: |
+          set -euo pipefail
+          case "${CROSS}" in
+            musl)
+              target_env=$(printf '%s' "${MATRIX_TARGET}" | tr '-' '_')
+              target_upper=$(printf '%s' "${target_env}" | tr '[:lower:]' '[:upper:]')
+              export "CC_${target_env}=musl-gcc"
+              export "CARGO_TARGET_${target_upper}_LINKER=musl-gcc"
+              ;;
+            i686)
+              export CC_i686_unknown_linux_gnu=i686-linux-gnu-gcc
+              export AR_i686_unknown_linux_gnu=i686-linux-gnu-ar
+              export CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER=i686-linux-gnu-gcc
+              ;;
+            armv7)
+              export CC_armv7_unknown_linux_gnueabihf=arm-linux-gnueabihf-gcc
+              export AR_armv7_unknown_linux_gnueabihf=arm-linux-gnueabihf-ar
+              export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
+              ;;
+          esac
+          cargo build --locked --release --target "${MATRIX_TARGET}" -p usage-left
+
+      - name: Package and smoke-test artifact (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+          MATRIX_SLUG: ${{ matrix.slug }}
+          CROSS: ${{ matrix.cross }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          asset="usage-left-${version}-${MATRIX_SLUG}.tar.gz"
+          stage=$(mktemp -d)
+          smoke=$(mktemp -d)
+          trap 'rm -rf "${stage}" "${smoke}"' EXIT
+
+          install -m 0755 "target/${MATRIX_TARGET}/release/usage-left" "${stage}/usage-left"
+          install -m 0644 README.md "${stage}/README.md"
+          install -m 0644 LICENSE.md "${stage}/LICENSE.md"
+
+          mkdir -p dist
+          tar -C "${stage}" -czf "dist/${asset}" usage-left README.md LICENSE.md
+
+          # Smoke-test the exact packaged artifact
+          tar -xzf "dist/${asset}" -C "${smoke}"
+          bin="${smoke}/usage-left"
+          run_bin() {
+            case "${CROSS}" in
+              i686) qemu-i386 -L /usr/i686-linux-gnu "${bin}" "$@" ;;
+              armv7) qemu-arm -L /usr/arm-linux-gnueabihf "${bin}" "$@" ;;
+              rosetta) arch -x86_64 "${bin}" "$@" ;;
+              *) "${bin}" "$@" ;;
+            esac
+          }
+
+          ver_out=$(run_bin --version)
+          echo "smoke --version: ${ver_out}"
+          case "${ver_out}" in
+            *"${version}"*) ;;
+            *)
+              echo "::error::unexpected --version output: ${ver_out}"
+              exit 1
+              ;;
+          esac
+          run_bin --help >/dev/null
+
+          # Basic operation smoke test (JSON output without external credentials)
+          json_out=$(run_bin --provider gemini --agy-bin /nonexistent-agy --json || true)
+          echo "smoke json: ${json_out}"
+          printf '%s' "${json_out}" | grep -q '"provider": "gemini"'
+          printf '%s' "${json_out}" | grep -q '"status": "not-configured"'
+
+      - name: Package and smoke-test artifact (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+          MATRIX_SLUG: ${{ matrix.slug }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cargoToml = Get-Content -LiteralPath Cargo.toml -Raw
+          if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            throw 'Could not extract workspace version from Cargo.toml'
+          }
+          $version = $Matches[1]
+          $asset = "usage-left-$version-$env:MATRIX_SLUG.zip"
+
+          $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("stage-" + [Guid]::NewGuid().ToString('N'))
+          $smoke = Join-Path ([System.IO.Path]::GetTempPath()) ("smoke-" + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $stage, $smoke, dist -Force | Out-Null
+
+          try {
+            Copy-Item -LiteralPath "target\$env:MATRIX_TARGET\release\usage-left.exe" -Destination (Join-Path $stage 'usage-left.exe')
+            Copy-Item -LiteralPath README.md -Destination (Join-Path $stage 'README.md')
+            Copy-Item -LiteralPath LICENSE.md -Destination (Join-Path $stage 'LICENSE.md')
+
+            Compress-Archive -Path (Join-Path $stage '*') -DestinationPath (Join-Path 'dist' $asset) -Force
+
+            Expand-Archive -Path (Join-Path 'dist' $asset) -DestinationPath $smoke -Force
+            $bin = Join-Path $smoke 'usage-left.exe'
+            $verOut = & $bin --version
+            Write-Host "smoke --version: $verOut"
+            if ($verOut -notlike "*$version*") {
+              throw "Unexpected --version output: $verOut"
+            }
+            & $bin --help | Out-Null
+
+            $prevErr = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            $jsonOut = (& $bin --provider gemini --agy-bin C:\nonexistent-agy.exe --json) -join "`n"
+            $ErrorActionPreference = $prevErr
+            Write-Host "smoke json: $jsonOut"
+            if ($jsonOut -notmatch '"provider":\s*"gemini"' -or $jsonOut -notmatch '"status":\s*"not-configured"') {
+              throw "Unexpected smoke JSON output: $jsonOut"
+            }
+          } finally {
+            Remove-Item -LiteralPath $stage, $smoke -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Upload packaged artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.slug }}
+          path: dist/*
+          retention-days: 7
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download all verified artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-assets
+          LC_ALL=C sha256sum usage-left-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest SLSA build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-assets/*
+
+      - name: Create immutable GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "::error::GitHub release ${TAG} already exists; refusing to overwrite."
+            exit 1
+          fi
+          prerelease_flag=""
+          if [[ "${TAG}" == *-* ]]; then
+            prerelease_flag="--prerelease"
+          fi
+          gh release create "${TAG}" release-assets/* \
+            --title "${TAG}" \
+            --generate-notes \
+            ${prerelease_flag}

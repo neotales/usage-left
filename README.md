@@ -14,11 +14,38 @@ Check remaining subscription quotas, rolling/hourly/weekly/monthly limits, budge
 
 ## Quick start
 
+### Install prebuilt binary
+
+Linux, macOS, and Windows Git Bash / MSYS2 / Cygwin:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/neotales/usage-left/dev/install.sh | bash
+```
+
+Windows PowerShell (5.1+) and PowerShell 7+ on Linux/macOS:
+
+```powershell
+irm https://raw.githubusercontent.com/neotales/usage-left/dev/install.ps1 | iex
+```
+
+Install script environment overrides:
+
+| Variable                     | Purpose                                                                                      |
+| ---------------------------- | -------------------------------------------------------------------------------------------- |
+| `USAGE_LEFT_VERSION`         | Release tag to install (e.g. `v0.0.0-alpha.0`; default: read from `latest.txt`)              |
+| `USAGE_LEFT_INSTALL_DIR`     | Install prefix (`<dir>/bin/usage-left`; default: `~/.local` on Unix, `$HOME\.usage-left` on Windows) |
+| `USAGE_LEFT_LIBC`            | Linux libc flavor (`glibc` or `musl`; auto-detected when unset)                              |
+| `USAGE_LEFT_RELEASE_BASE`    | Override release download base URL (default: GitHub Releases for `neotales/usage-left`)      |
+| `USAGE_LEFT_LATEST_URL`      | Override `latest.txt` URL                                                                    |
+| `USAGE_LEFT_NO_MODIFY_PATH`  | Set to `1` to skip PATH hints (Unix) or User `Path` updates (Windows)                        |
+
+### Build from source
+
 ```bash
 cargo run -p usage-left
 ```
 
-Install locally:
+Install locally from a checkout:
 
 ```bash
 cargo install --path apps/usage-left

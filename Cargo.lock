@@ -1343,7 +1343,7 @@ dependencies = [
 
 [[package]]
 name = "usage-left"
-version = "0.1.0"
+version = "0.0.0-alpha.0"
 dependencies = [
  "chrono",
  "clap",
@@ -1355,7 +1355,7 @@ dependencies = [
 
 [[package]]
 name = "usage-left-core"
-version = "0.1.0"
+version = "0.0.0-alpha.0"
 dependencies = [
  "chrono",
  "dirs",
