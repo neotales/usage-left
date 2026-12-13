@@ -90,6 +90,16 @@ pub async fn fetch(config: &FetchConfig) -> ProviderReport {
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     if !output.status.success() {
+        if output.status.code() == Some(127) && stdout.trim().is_empty() && stderr.trim().is_empty()
+        {
+            return ProviderReport::not_configured(
+                ProviderId::Gemini,
+                format!(
+                    "`{}` CLI not found in PATH — install Antigravity CLI (`agy`) and sign in with `agy login`",
+                    bin.display()
+                ),
+            );
+        }
         let combined = format!("{stderr} {stdout}").to_ascii_lowercase();
         let detail = first_non_empty_line(&stderr)
             .or_else(|| first_non_empty_line(&stdout))

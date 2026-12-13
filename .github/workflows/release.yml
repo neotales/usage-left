@@ -292,9 +292,9 @@ jobs:
           run_bin --help >/dev/null
 
           # Basic operation smoke test (JSON output without external credentials)
-          json_out=$(run_bin --provider gemini --agy-bin /nonexistent-agy --json || true)
+          json_out=$(run_bin --provider openai --codex-auth /nonexistent-codex --opencode-db /nonexistent-db --json || true)
           echo "smoke json: ${json_out}"
-          printf '%s' "${json_out}" | grep -q '"provider": "gemini"'
+          printf '%s' "${json_out}" | grep -q '"provider": "openai"'
           printf '%s' "${json_out}" | grep -q '"status": "not-configured"'
 
       - name: Package and smoke-test artifact (Windows)
@@ -334,10 +334,11 @@ jobs:
 
             $prevErr = $ErrorActionPreference
             $ErrorActionPreference = 'Continue'
-            $jsonOut = (& $bin --provider gemini --agy-bin C:\nonexistent-agy.exe --json) -join "`n"
+            $jsonOut = (& $bin --provider openai --codex-auth C:\nonexistent-codex.json --opencode-db C:\nonexistent-opencode.db --json) -join "`n"
+            $global:LASTEXITCODE = 0
             $ErrorActionPreference = $prevErr
             Write-Host "smoke json: $jsonOut"
-            if ($jsonOut -notmatch '"provider":\s*"gemini"' -or $jsonOut -notmatch '"status":\s*"not-configured"') {
+            if ($jsonOut -notmatch '"provider":\s*"openai"' -or $jsonOut -notmatch '"status":\s*"not-configured"') {
               throw "Unexpected smoke JSON output: $jsonOut"
             }
           } finally {
