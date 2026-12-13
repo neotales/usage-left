@@ -9,7 +9,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 
 use crate::model::FetchConfig;
-use crate::time::parse_epoch;
+use crate::time::{parse_epoch, parse_timestamp_value};
 
 /// Wrapper for secret tokens that never leaks its value through `Debug`.
 #[derive(Clone, PartialEq, Eq)]
@@ -110,6 +110,60 @@ pub struct XaiManagementCredential {
     pub api_key: SecretString,
     /// Team ID (`XAI_TEAM_ID`).
     pub team_id: String,
+    /// Non-secret source description.
+    pub source: String,
+}
+
+/// Credential discovered for Claude subscription usage.
+#[derive(Debug, Clone)]
+pub struct ClaudeCredential {
+    /// Bearer token.
+    pub token: SecretString,
+    /// Optional expiration timestamp.
+    pub expires_at: Option<DateTime<Utc>>,
+    /// Non-secret source description.
+    pub source: String,
+}
+
+impl ClaudeCredential {
+    /// Returns true if the token has a known expiration timestamp in the past.
+    pub fn is_expired(&self, now: DateTime<Utc>) -> bool {
+        self.expires_at.is_some_and(|exp| exp <= now)
+    }
+}
+
+/// Credential discovered for Cursor subscription usage.
+#[derive(Debug, Clone)]
+pub struct CursorCredential {
+    /// Bearer token.
+    pub token: SecretString,
+    /// Optional expiration timestamp.
+    pub expires_at: Option<DateTime<Utc>>,
+    /// Non-secret source description.
+    pub source: String,
+}
+
+impl CursorCredential {
+    /// Returns true if the token has a known expiration timestamp in the past.
+    pub fn is_expired(&self, now: DateTime<Utc>) -> bool {
+        self.expires_at.is_some_and(|exp| exp <= now)
+    }
+}
+
+/// Credential discovered for GitHub Copilot subscription usage.
+#[derive(Debug, Clone)]
+pub struct CopilotCredential {
+    /// Bearer token.
+    pub token: SecretString,
+    /// Non-secret source description.
+    pub source: String,
+}
+
+/// Generic API key credential (e.g. OpenRouter, DeepSeek).
+#[derive(Debug, Clone)]
+pub struct ApiKeyCredential {
+    /// API key token.
+    pub token: SecretString,
     /// Non-secret source description.
     pub source: String,
 }
@@ -434,4 +488,248 @@ pub fn discover_xai_management_credential(config: &FetchConfig) -> Option<XaiMan
         team_id,
         source: "env (XAI_MANAGEMENT_API_KEY)".to_owned(),
     })
+}
+
+/// Resolve path to `~/.claude/.credentials.json`.
+pub fn resolve_claude_credentials_path(config: &FetchConfig) -> Option<PathBuf> {
+    if let Some(explicit) = &config.claude_credentials_path {
+        return Some(explicit.clone());
+    }
+    dirs::home_dir()
+        .map(|h| h.join(".claude").join(".credentials.json"))
+        .filter(|p| p.is_file())
+}
+
+/// Resolve path to Cursor's `auth.json`.
+pub fn resolve_cursor_auth_path(config: &FetchConfig) -> Option<PathBuf> {
+    if let Some(explicit) = &config.cursor_auth_path {
+        return Some(explicit.clone());
+    }
+    let mut candidates = Vec::new();
+    if let Some(cfg_dir) = dirs::config_dir() {
+        candidates.push(cfg_dir.join("cursor").join("auth.json"));
+    }
+    if let Some(home) = dirs::home_dir() {
+        candidates.push(home.join(".config").join("cursor").join("auth.json"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Resolve path to GitHub Copilot's `hosts.json`.
+pub fn resolve_copilot_hosts_path(config: &FetchConfig) -> Option<PathBuf> {
+    if let Some(explicit) = &config.copilot_hosts_path {
+        return Some(explicit.clone());
+    }
+    let mut candidates = Vec::new();
+    if let Some(cfg_dir) = dirs::config_dir() {
+        candidates.push(cfg_dir.join("github-copilot").join("hosts.json"));
+    }
+    if let Some(home) = dirs::home_dir() {
+        candidates.push(
+            home.join(".config")
+                .join("github-copilot")
+                .join("hosts.json"),
+        );
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn read_json_file(path: &Path) -> Option<serde_json::Value> {
+    let content = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&content).ok()
+}
+
+fn json_str<'a>(value: &'a serde_json::Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| value.get(*key).and_then(serde_json::Value::as_str))
+}
+
+fn json_expiry(value: &serde_json::Value, keys: &[&str]) -> Option<DateTime<Utc>> {
+    keys.iter()
+        .find_map(|key| value.get(*key).and_then(parse_timestamp_value))
+}
+
+fn find_oauth_token(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(token) = map.get("oauth_token").and_then(serde_json::Value::as_str) {
+                return Some(token.to_owned());
+            }
+            map.values().find_map(find_oauth_token)
+        }
+        serde_json::Value::Array(items) => items.iter().find_map(find_oauth_token),
+        _ => None,
+    }
+}
+
+/// Discover Claude subscription credentials in priority order.
+pub fn discover_claude_credentials(config: &FetchConfig) -> Vec<ClaudeCredential> {
+    let mut found = Vec::new();
+
+    for var_name in ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN"] {
+        if let Some(raw) = env_var(config, var_name)
+            && let Some(token) = SecretString::new(raw)
+        {
+            found.push(ClaudeCredential {
+                token,
+                expires_at: None,
+                source: format!("env ({var_name})"),
+            });
+        }
+    }
+
+    if let Some(path) = resolve_claude_credentials_path(config)
+        && let Some(parsed) = read_json_file(&path)
+    {
+        let (token_raw, expires_at) = if let Some(oauth) = parsed.get("claudeAiOauth") {
+            let tok = json_str(oauth, &["accessToken", "access_token"])
+                .or_else(|| json_str(&parsed, &["access_token", "accessToken"]));
+            let exp = json_expiry(oauth, &["expiresAt", "expires_at", "expires"])
+                .or_else(|| json_expiry(&parsed, &["expiresAt", "expires_at", "expires"]));
+            (tok, exp)
+        } else {
+            (
+                json_str(&parsed, &["access_token", "accessToken"]),
+                json_expiry(&parsed, &["expiresAt", "expires_at", "expires"]),
+            )
+        };
+        if let Some(token) = token_raw.and_then(SecretString::new) {
+            found.push(ClaudeCredential {
+                token,
+                expires_at,
+                source: "claude credentials.json".to_owned(),
+            });
+        }
+    }
+
+    for integration_id in ["anthropic", "claude"] {
+        if let Some(cred) = read_opencode_credential(config, integration_id) {
+            found.push(ClaudeCredential {
+                token: cred.token,
+                expires_at: cred.expires_at,
+                source: format!("opencode.db ({})", cred.kind),
+            });
+        }
+    }
+
+    found
+}
+
+/// Discover Cursor subscription credentials in priority order.
+pub fn discover_cursor_credentials(config: &FetchConfig) -> Vec<CursorCredential> {
+    let mut found = Vec::new();
+
+    if let Some(raw) = env_var(config, "CURSOR_ACCESS_TOKEN")
+        && let Some(token) = SecretString::new(raw)
+    {
+        found.push(CursorCredential {
+            token,
+            expires_at: None,
+            source: "env (CURSOR_ACCESS_TOKEN)".to_owned(),
+        });
+    }
+
+    if let Some(path) = resolve_cursor_auth_path(config)
+        && let Some(parsed) = read_json_file(&path)
+        && let Some(token) =
+            json_str(&parsed, &["accessToken", "access_token"]).and_then(SecretString::new)
+    {
+        found.push(CursorCredential {
+            token,
+            expires_at: json_expiry(&parsed, &["expiresAt", "expires_at", "expires"]),
+            source: "cursor auth.json".to_owned(),
+        });
+    }
+
+    if let Some(cred) = read_opencode_credential(config, "cursor") {
+        found.push(CursorCredential {
+            token: cred.token,
+            expires_at: cred.expires_at,
+            source: format!("opencode.db ({})", cred.kind),
+        });
+    }
+
+    found
+}
+
+/// Discover GitHub Copilot subscription credentials in priority order.
+pub fn discover_copilot_credentials(config: &FetchConfig) -> Vec<CopilotCredential> {
+    let mut found = Vec::new();
+
+    if let Some(raw) = env_var(config, "GITHUB_COPILOT_TOKEN")
+        && let Some(token) = SecretString::new(raw)
+    {
+        found.push(CopilotCredential {
+            token,
+            source: "env (GITHUB_COPILOT_TOKEN)".to_owned(),
+        });
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(hosts) = resolve_copilot_hosts_path(config) {
+        candidates.push(hosts.clone());
+        if let Some(apps) = hosts.parent().map(|parent| parent.join("apps.json")) {
+            candidates.push(apps);
+        }
+    } else {
+        if let Some(cfg_dir) = dirs::config_dir() {
+            let dir = cfg_dir.join("github-copilot");
+            candidates.push(dir.join("hosts.json"));
+            candidates.push(dir.join("apps.json"));
+        }
+        if let Some(home) = dirs::home_dir() {
+            let dir = home.join(".config").join("github-copilot");
+            candidates.push(dir.join("hosts.json"));
+            candidates.push(dir.join("apps.json"));
+        }
+    }
+    for path in candidates {
+        if let Some(parsed) = read_json_file(&path)
+            && let Some(token) = find_oauth_token(&parsed).and_then(SecretString::new)
+        {
+            found.push(CopilotCredential {
+                token,
+                source: "github-copilot hosts.json".to_owned(),
+            });
+            break;
+        }
+    }
+
+    found
+}
+
+fn discover_api_key_credentials(
+    config: &FetchConfig,
+    env_name: &str,
+    integration_id: &str,
+) -> Vec<ApiKeyCredential> {
+    let mut found = Vec::new();
+
+    if let Some(raw) = env_var(config, env_name)
+        && let Some(token) = SecretString::new(raw)
+    {
+        found.push(ApiKeyCredential {
+            token,
+            source: format!("env ({env_name})"),
+        });
+    }
+
+    if let Some(cred) = read_opencode_credential(config, integration_id) {
+        found.push(ApiKeyCredential {
+            token: cred.token,
+            source: format!("opencode.db ({})", cred.kind),
+        });
+    }
+
+    found
+}
+
+/// Discover OpenRouter API key credentials in priority order.
+pub fn discover_openrouter_credentials(config: &FetchConfig) -> Vec<ApiKeyCredential> {
+    discover_api_key_credentials(config, "OPENROUTER_API_KEY", "openrouter")
+}
+
+/// Discover DeepSeek API key credentials in priority order.
+pub fn discover_deepseek_credentials(config: &FetchConfig) -> Vec<ApiKeyCredential> {
+    discover_api_key_credentials(config, "DEEPSEEK_API_KEY", "deepseek")
 }

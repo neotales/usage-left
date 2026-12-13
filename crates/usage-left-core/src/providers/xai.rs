@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::credentials::{
     discover_xai_management_credential, discover_xai_subscription_credentials,
 };
-use crate::http::summarize_error_body;
+use crate::http::{sanitize_raw_json, summarize_error_body};
 use crate::model::{
     BalanceInfo, BudgetInfo, FetchConfig, ProviderId, ProviderReport, UsageWindow, WindowKind,
 };
@@ -103,7 +103,14 @@ pub async fn fetch(client: &Client, config: &FetchConfig) -> ProviderReport {
                 let body = resp.text().await.unwrap_or_default();
                 if status.is_success() {
                     match parse_xai_billing_json(&body, &cred.source) {
-                        Ok(report) => return report,
+                        Ok(mut report) => {
+                            if config.include_raw
+                                && let Ok(val) = serde_json::from_str(&body)
+                            {
+                                report.raw = Some(sanitize_raw_json(val));
+                            }
+                            return report;
+                        }
                         Err(err) => {
                             last_source = Some(cred.source);
                             last_error = Some(err);
@@ -182,7 +189,13 @@ async fn fetch_management_balance(
     let status = resp.status();
     let body = resp.text().await.unwrap_or_default();
     if status.is_success() {
-        parse_xai_management_balance_json(&body, &mgmt.source)
+        let mut report = parse_xai_management_balance_json(&body, &mgmt.source)?;
+        if config.include_raw
+            && let Ok(val) = serde_json::from_str(&body)
+        {
+            report.raw = Some(sanitize_raw_json(val));
+        }
+        Ok(report)
     } else {
         Err(format!(
             "management API HTTP {}: {}",

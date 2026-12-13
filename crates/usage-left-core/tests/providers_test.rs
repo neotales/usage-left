@@ -385,12 +385,23 @@ async fn end_to_end_mock_http_and_sqlite_discovery() {
         xai_management_base_override: Some(base_url.clone()),
         skip_env: true,
         skip_opencode_cli_fallback: true,
+        claude_credentials_path: Some(dir.path().join("missing_claude_credentials.json")),
+        cursor_auth_path: Some(dir.path().join("missing_cursor_auth.json")),
+        copilot_hosts_path: Some(dir.path().join("missing_github_copilot_hosts.json")),
+        gh_bin: Some(dir.path().join("missing_gh_bin")),
+        claude_usage_url_override: Some(format!("{base_url}/api/oauth/usage")),
+        cursor_usage_url_override: Some(format!("{base_url}/GetCurrentPeriodUsage")),
+        copilot_usage_url_override: Some(format!("{base_url}/copilot_internal/user")),
+        openrouter_key_url_override: Some(format!("{base_url}/api/v1/key")),
+        deepseek_balance_url_override: Some(format!("{base_url}/user/balance")),
+        skip_gh_cli_fallback: true,
+        ..FetchConfig::default()
     };
 
     let reports = fetch_all(&config, ProviderId::ALL).await;
     server_handle.abort();
 
-    assert_eq!(reports.len(), 5);
+    assert_eq!(reports.len(), 10);
     assert_eq!(reports[0].provider, ProviderId::OpenCodeGo);
     assert_eq!(reports[0].status, ProviderStatus::Ok);
     assert_eq!(reports[0].windows.len(), 3);
@@ -411,6 +422,17 @@ async fn end_to_end_mock_http_and_sqlite_discovery() {
     assert_eq!(reports[4].provider, ProviderId::Xai);
     assert_eq!(reports[4].status, ProviderStatus::Ok);
     assert!((reports[4].windows[0].remaining_percent - 75.0).abs() < 0.01);
+
+    assert_eq!(reports[5].provider, ProviderId::Claude);
+    assert_eq!(reports[5].status, ProviderStatus::NotConfigured);
+    assert_eq!(reports[6].provider, ProviderId::Cursor);
+    assert_eq!(reports[6].status, ProviderStatus::NotConfigured);
+    assert_eq!(reports[7].provider, ProviderId::Copilot);
+    assert_eq!(reports[7].status, ProviderStatus::NotConfigured);
+    assert_eq!(reports[8].provider, ProviderId::OpenRouter);
+    assert_eq!(reports[8].status, ProviderStatus::NotConfigured);
+    assert_eq!(reports[9].provider, ProviderId::DeepSeek);
+    assert_eq!(reports[9].status, ProviderStatus::NotConfigured);
 }
 
 #[tokio::test]

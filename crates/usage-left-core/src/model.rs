@@ -24,6 +24,21 @@ pub enum ProviderId {
     /// xAI / SuperGrok subscription (with optional Management API balance fallback).
     #[serde(rename = "xai")]
     Xai,
+    /// Claude subscription via Anthropic OAuth usage endpoint.
+    #[serde(rename = "claude")]
+    Claude,
+    /// Cursor subscription via `DashboardService` period usage.
+    #[serde(rename = "cursor")]
+    Cursor,
+    /// GitHub Copilot subscription via `copilot_internal/user`.
+    #[serde(rename = "copilot")]
+    Copilot,
+    /// OpenRouter API key usage and credit limit.
+    #[serde(rename = "openrouter")]
+    OpenRouter,
+    /// DeepSeek API prepaid balance.
+    #[serde(rename = "deepseek")]
+    DeepSeek,
 }
 
 impl ProviderId {
@@ -34,6 +49,11 @@ impl ProviderId {
         Self::Gemini,
         Self::OpenAi,
         Self::Xai,
+        Self::Claude,
+        Self::Cursor,
+        Self::Copilot,
+        Self::OpenRouter,
+        Self::DeepSeek,
     ];
 
     /// Canonical CLI/JSON slug.
@@ -44,6 +64,11 @@ impl ProviderId {
             Self::Gemini => "gemini",
             Self::OpenAi => "openai",
             Self::Xai => "xai",
+            Self::Claude => "claude",
+            Self::Cursor => "cursor",
+            Self::Copilot => "copilot",
+            Self::OpenRouter => "openrouter",
+            Self::DeepSeek => "deepseek",
         }
     }
 
@@ -55,6 +80,11 @@ impl ProviderId {
             Self::Gemini => "Gemini",
             Self::OpenAi => "OpenAI",
             Self::Xai => "xAI",
+            Self::Claude => "Claude",
+            Self::Cursor => "Cursor",
+            Self::Copilot => "GitHub Copilot",
+            Self::OpenRouter => "OpenRouter",
+            Self::DeepSeek => "DeepSeek",
         }
     }
 }
@@ -68,7 +98,7 @@ impl fmt::Display for ProviderId {
 /// Error returned when parsing an unknown provider name.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error(
-    "unknown provider '{0}' (expected one of: opencode-go, opencode-console, gemini, openai, xai)"
+    "unknown provider '{0}' (expected one of: opencode-go, opencode-console, gemini, openai, xai, claude, cursor, copilot, openrouter, deepseek)"
 )]
 pub struct ParseProviderError(pub String);
 
@@ -84,6 +114,11 @@ impl FromStr for ProviderId {
             "gemini" | "google" | "agy" | "antigravity" | "google-ai-plan" => Ok(Self::Gemini),
             "openai" | "open-ai" | "chatgpt" | "codex" => Ok(Self::OpenAi),
             "xai" | "grok" | "supergrok" | "grok-build" => Ok(Self::Xai),
+            "claude" | "anthropic" | "claude-code" => Ok(Self::Claude),
+            "cursor" | "cursor-ide" => Ok(Self::Cursor),
+            "copilot" | "github-copilot" | "gh-copilot" => Ok(Self::Copilot),
+            "openrouter" | "open-router" | "or" => Ok(Self::OpenRouter),
+            "deepseek" | "deep-seek" => Ok(Self::DeepSeek),
             _ => Err(ParseProviderError(s.to_owned())),
         }
     }
@@ -295,6 +330,9 @@ pub struct ProviderReport {
     /// Human-readable error or remediation hint when `status != Ok`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Sanitized raw provider JSON, when `FetchConfig::include_raw` is enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<serde_json::Value>,
     /// UTC timestamp when this report was produced.
     pub fetched_at: DateTime<Utc>,
 }
@@ -312,6 +350,7 @@ impl ProviderReport {
             balance: None,
             notes: Vec::new(),
             error: None,
+            raw: None,
             fetched_at: Utc::now(),
         }
     }
@@ -328,6 +367,7 @@ impl ProviderReport {
             balance: None,
             notes: Vec::new(),
             error: Some(message.into()),
+            raw: None,
             fetched_at: Utc::now(),
         }
     }
@@ -348,6 +388,7 @@ impl ProviderReport {
             balance: None,
             notes: Vec::new(),
             error: Some(message.into()),
+            raw: None,
             fetched_at: Utc::now(),
         }
     }
@@ -364,6 +405,7 @@ impl ProviderReport {
             balance: None,
             notes: Vec::new(),
             error: Some(message.into()),
+            raw: None,
             fetched_at: Utc::now(),
         }
     }
@@ -398,6 +440,28 @@ pub struct FetchConfig {
     pub skip_env: bool,
     /// Disable falling back to the local `opencode api` CLI (useful for isolated tests).
     pub skip_opencode_cli_fallback: bool,
+    /// Include sanitized raw provider JSON in reports.
+    pub include_raw: bool,
+    /// Optional explicit path to Claude Code's `.credentials.json`.
+    pub claude_credentials_path: Option<PathBuf>,
+    /// Optional explicit path to Cursor's `auth.json`.
+    pub cursor_auth_path: Option<PathBuf>,
+    /// Optional explicit path to GitHub Copilot's `hosts.json`.
+    pub copilot_hosts_path: Option<PathBuf>,
+    /// Optional explicit path to the `gh` binary.
+    pub gh_bin: Option<PathBuf>,
+    /// Optional override for Claude usage URL (e.g. mock server in tests).
+    pub claude_usage_url_override: Option<String>,
+    /// Optional override for Cursor usage URL (e.g. mock server in tests).
+    pub cursor_usage_url_override: Option<String>,
+    /// Optional override for GitHub Copilot usage URL (e.g. mock server in tests).
+    pub copilot_usage_url_override: Option<String>,
+    /// Optional override for OpenRouter key URL (e.g. mock server in tests).
+    pub openrouter_key_url_override: Option<String>,
+    /// Optional override for DeepSeek balance URL (e.g. mock server in tests).
+    pub deepseek_balance_url_override: Option<String>,
+    /// Disable falling back to the `gh` CLI (useful for isolated tests).
+    pub skip_gh_cli_fallback: bool,
 }
 
 impl Default for FetchConfig {
@@ -416,6 +480,17 @@ impl Default for FetchConfig {
             xai_management_base_override: None,
             skip_env: false,
             skip_opencode_cli_fallback: false,
+            include_raw: false,
+            claude_credentials_path: None,
+            cursor_auth_path: None,
+            copilot_hosts_path: None,
+            gh_bin: None,
+            claude_usage_url_override: None,
+            cursor_usage_url_override: None,
+            copilot_usage_url_override: None,
+            openrouter_key_url_override: None,
+            deepseek_balance_url_override: None,
+            skip_gh_cli_fallback: false,
         }
     }
 }

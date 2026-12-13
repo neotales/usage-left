@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::credentials::{SecretString, env_var, read_opencode_credential};
-use crate::http::summarize_error_body;
+use crate::http::{sanitize_raw_json, summarize_error_body};
 use crate::model::{FetchConfig, ProviderId, ProviderReport, UsageWindow, WindowKind};
 use crate::providers::opencode_cli;
 use crate::time::parse_timestamp_value;
@@ -73,7 +73,14 @@ pub async fn fetch(client: &Client, config: &FetchConfig) -> ProviderReport {
                 let body = resp.text().await.unwrap_or_default();
                 if status.is_success() {
                     match parse_go_usage_json(&body, &cand.source) {
-                        Ok(report) => return report,
+                        Ok(mut report) => {
+                            if config.include_raw
+                                && let Ok(val) = serde_json::from_str(&body)
+                            {
+                                report.raw = Some(sanitize_raw_json(val));
+                            }
+                            return report;
+                        }
                         Err(err) => {
                             last_source = Some(cand.source);
                             last_error = Some(err);

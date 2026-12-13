@@ -4,5 +4,9 @@ doc-valid-idents = [
     "ChatGPT",
     "SuperGrok",
     "GrokBuild",
+    "OpenRouter",
+    "DeepSeek",
+    "GitHub",
+    "ClaudeCode",
     "..",
 ]

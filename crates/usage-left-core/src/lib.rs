@@ -27,6 +27,11 @@ pub async fn fetch_provider(
         ProviderId::Gemini => providers::gemini::fetch(config).await,
         ProviderId::OpenAi => providers::openai::fetch(client, config).await,
         ProviderId::Xai => providers::xai::fetch(client, config).await,
+        ProviderId::Claude => providers::claude::fetch(client, config).await,
+        ProviderId::Cursor => providers::cursor::fetch(client, config).await,
+        ProviderId::Copilot => providers::copilot::fetch(client, config).await,
+        ProviderId::OpenRouter => providers::openrouter::fetch(client, config).await,
+        ProviderId::DeepSeek => providers::deepseek::fetch(client, config).await,
     }
 }
 

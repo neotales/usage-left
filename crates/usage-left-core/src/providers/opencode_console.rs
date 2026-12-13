@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::credentials::{SecretString, env_var, read_opencode_credential};
-use crate::http::summarize_error_body;
+use crate::http::{sanitize_raw_json, summarize_error_body};
 use crate::model::{
     BalanceInfo, BudgetInfo, FetchConfig, ProviderId, ProviderReport, UsageWindow, WindowKind,
 };
@@ -68,7 +68,7 @@ pub async fn fetch(client: &Client, config: &FetchConfig) -> ProviderReport {
             continue;
         }
 
-        match fetch_candidate(client, &cand).await {
+        match fetch_candidate(client, &cand, config.include_raw).await {
             CandidateOutcome::Ok(report) => return *report,
             CandidateOutcome::Unauthorized => {
                 saw_expired = true;
@@ -131,7 +131,11 @@ enum CandidateOutcome {
     Failed(String),
 }
 
-async fn fetch_candidate(client: &Client, cand: &ConsoleCandidate) -> CandidateOutcome {
+async fn fetch_candidate(
+    client: &Client,
+    cand: &ConsoleCandidate,
+    include_raw: bool,
+) -> CandidateOutcome {
     let base = cand.console_base.trim_end_matches('/');
     let budgets_url = format!("{base}/api/policies/current-budgets");
     let billing_url = format!("{base}/api/billing/status");
@@ -147,11 +151,14 @@ async fn fetch_candidate(client: &Client, cand: &ConsoleCandidate) -> CandidateO
     let mut any_success = false;
     let mut unauthorized = false;
     let mut errors = Vec::new();
+    let mut budgets_val: Option<Value> = None;
+    let mut billing_val: Option<Value> = None;
 
     match budgets_res {
         Ok((status, body)) if status.is_success() => match parse_budgets_json(&body) {
             Ok(budgets) => {
                 any_success = true;
+                budgets_val = serde_json::from_str(&body).ok();
                 attach_budgets(&mut report, budgets);
             }
             Err(err) => errors.push(err),
@@ -170,6 +177,7 @@ async fn fetch_candidate(client: &Client, cand: &ConsoleCandidate) -> CandidateO
         Ok((status, body)) if status.is_success() => match parse_billing_status_json(&body) {
             Ok(balance) => {
                 any_success = true;
+                billing_val = serde_json::from_str(&body).ok();
                 report.balance = Some(balance);
             }
             Err(err) => errors.push(err),
@@ -182,6 +190,13 @@ async fn fetch_candidate(client: &Client, cand: &ConsoleCandidate) -> CandidateO
             summarize_error_body(&body)
         )),
         Err(err) => errors.push(format!("billing request failed: {err}")),
+    }
+
+    if include_raw && any_success {
+        let mut raw_map = serde_json::Map::new();
+        raw_map.insert("budgets".to_owned(), budgets_val.unwrap_or(Value::Null));
+        raw_map.insert("billing".to_owned(), billing_val.unwrap_or(Value::Null));
+        report.raw = Some(sanitize_raw_json(Value::Object(raw_map)));
     }
 
     if any_success {

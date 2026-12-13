@@ -5,6 +5,7 @@ use tokio::process::Command;
 use tokio::time::timeout;
 
 use crate::credentials::env_var;
+use crate::http::sanitize_raw_json;
 use crate::model::{FetchConfig, ProviderId, ProviderReport, UsageWindow, WindowKind};
 use crate::time::parse_timestamp_str;
 
@@ -124,7 +125,17 @@ pub async fn fetch(config: &FetchConfig) -> ProviderReport {
     }
 
     match parse_agy_usage_json(&stdout) {
-        Ok(report) => report,
+        Ok(mut report) => {
+            if config.include_raw {
+                let json_slice = stdout
+                    .find('{')
+                    .map_or(stdout.as_ref(), |idx| &stdout[idx..]);
+                if let Ok(val) = serde_json::from_str(json_slice.trim()) {
+                    report.raw = Some(sanitize_raw_json(val));
+                }
+            }
+            report
+        }
         Err(err) => {
             ProviderReport::error(ProviderId::Gemini, Some("agy usage --json".to_owned()), err)
         }
