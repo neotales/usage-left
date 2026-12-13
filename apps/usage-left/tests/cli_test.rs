@@ -170,3 +170,53 @@ fn json_and_format_conflict() {
     assert!(!out.status.success());
     assert_ne!(stderr(&out), "");
 }
+
+#[test]
+fn unwrap_without_json_fails_loudly() {
+    let out = run(&["gemini", "--unwrap"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("--unwrap"), "{}", stderr(&out));
+}
+
+#[test]
+fn raw_without_json_fails_loudly() {
+    let out = run(&["gemini", "--raw"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("--raw"), "{}", stderr(&out));
+    let out2 = run(&["gemini", "--format", "table", "--raw"]);
+    assert!(!out2.status.success());
+    assert!(stderr(&out2).contains("--raw"), "{}", stderr(&out2));
+}
+
+#[test]
+fn window_without_value_fails_loudly() {
+    let out = run(&["gemini", "--window", "weekly"]);
+    assert!(!out.status.success());
+    assert_ne!(stderr(&out), "");
+}
+
+#[test]
+fn json_compact_implies_json() {
+    // Exit code is failure here (gemini is not configured in the isolated
+    // HOME), but stdout must still be single-line JSON, not a table.
+    let out = run(&["gemini", "--json-compact"]);
+    let text = stdout(&out);
+    assert_eq!(text.trim().lines().count(), 1, "{text:?}");
+    let v: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
+    assert_eq!(v["schema_version"], "1");
+    assert!(v["providers"].is_array());
+}
+
+#[test]
+fn json_compact_conflicts_with_non_json_format() {
+    let out = run(&["gemini", "--json-compact", "--format", "table"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("--json-compact"), "{}", stderr(&out));
+}
+
+#[test]
+fn value_conflicts_with_json() {
+    let out = run(&["gemini", "--value", "status", "--json"]);
+    assert!(!out.status.success());
+    assert_ne!(stderr(&out), "");
+}

@@ -100,6 +100,18 @@ pub fn parse_deepseek_balance_json(body: &str, source: &str) -> Result<ProviderR
         .cloned()
         .unwrap_or_default();
     if infos.is_empty() {
+        if !is_available {
+            let mut report = ProviderReport::ok(ProviderId::DeepSeek, source);
+            report.plan = Some("API Prepaid".to_owned());
+            report.balance = Some(BalanceInfo {
+                mode: "prepaid (USD)".to_owned(),
+                balance_usd: 0.0,
+                available_usd: Some(0.0),
+                credit_limit_usd: None,
+            });
+            report.notes.push("Balance unavailable".to_owned());
+            return Ok(report);
+        }
         return Err("missing `balance_infos` in DeepSeek balance response".to_owned());
     }
 
@@ -117,9 +129,18 @@ pub fn parse_deepseek_balance_json(body: &str, source: &str) -> Result<ProviderR
         .and_then(Value::as_str)
         .unwrap_or("USD")
         .to_owned();
-    let total = num_field(picked, "total_balance").unwrap_or(0.0);
-    let granted = num_field(picked, "granted_balance").unwrap_or(0.0);
-    let topped_up = num_field(picked, "topped_up_balance").unwrap_or(0.0);
+    let total = picked
+        .get("total_balance")
+        .and_then(crate::http::json_f64)
+        .unwrap_or(0.0);
+    let granted = picked
+        .get("granted_balance")
+        .and_then(crate::http::json_f64)
+        .unwrap_or(0.0);
+    let topped_up = picked
+        .get("topped_up_balance")
+        .and_then(crate::http::json_f64)
+        .unwrap_or(0.0);
 
     let mut report = ProviderReport::ok(ProviderId::DeepSeek, source);
     report.plan = Some("API Prepaid".to_owned());
@@ -130,9 +151,20 @@ pub fn parse_deepseek_balance_json(body: &str, source: &str) -> Result<ProviderR
         credit_limit_usd: None,
     });
 
+    let fmt_amount = |cur: &str, amount: f64| {
+        if cur.eq_ignore_ascii_case("USD") {
+            format!("${amount:.2}")
+        } else {
+            format!("{cur} {amount:.2}")
+        }
+    };
     let mut parts: Vec<String> = Vec::new();
     if granted > 0.0 || topped_up > 0.0 {
-        parts.push(format!("granted ${granted:.2}, topped-up ${topped_up:.2}"));
+        parts.push(format!(
+            "granted {}, topped-up {}",
+            fmt_amount(&currency, granted),
+            fmt_amount(&currency, topped_up)
+        ));
     }
     for info in &infos {
         if info.get("currency").and_then(Value::as_str) == Some(currency.as_str()) {
@@ -140,9 +172,9 @@ pub fn parse_deepseek_balance_json(body: &str, source: &str) -> Result<ProviderR
         }
         if let (Some(cur), Some(tot)) = (
             info.get("currency").and_then(Value::as_str),
-            num_field(info, "total_balance"),
+            info.get("total_balance").and_then(crate::http::json_f64),
         ) {
-            parts.push(format!("{cur} ${tot:.2}"));
+            parts.push(fmt_amount(cur, tot));
         }
     }
     if !parts.is_empty() {
@@ -152,12 +184,4 @@ pub fn parse_deepseek_balance_json(body: &str, source: &str) -> Result<ProviderR
         report.notes.push("Balance exhausted".to_owned());
     }
     Ok(report)
-}
-
-fn num_field(value: &Value, key: &str) -> Option<f64> {
-    match value.get(key)? {
-        Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().parse().ok(),
-        _ => None,
-    }
 }

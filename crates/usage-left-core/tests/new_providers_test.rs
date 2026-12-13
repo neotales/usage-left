@@ -238,7 +238,7 @@ fn parses_deepseek_multi_currency_and_exhausted() {
     let notes = report.notes.join("; ");
     assert!(notes.contains("granted $1.00"), "{notes}");
     assert!(notes.contains("topped-up $4.50"), "{notes}");
-    assert!(notes.contains("CNY $10.00"), "{notes}");
+    assert!(notes.contains("CNY 10.00"), "{notes}");
 
     let exhausted = r#"{
         "is_available": false,
@@ -466,24 +466,22 @@ async fn end_to_end_new_providers_mock_http_and_file_discovery() {
     let dir = TempDir::new().unwrap();
     let (claude_creds, cursor_auth, copilot_hosts, db_path) = write_new_provider_creds(&dir);
 
-    let config = FetchConfig {
-        timeout: Duration::from_secs(5),
-        opencode_db_path: Some(db_path),
-        claude_credentials_path: Some(claude_creds),
-        cursor_auth_path: Some(cursor_auth),
-        copilot_hosts_path: Some(copilot_hosts),
-        gh_bin: Some(dir.path().join("missing_gh_bin")),
-        claude_usage_url_override: Some(format!("{base_url}/api/oauth/usage")),
-        cursor_usage_url_override: Some(format!("{base_url}/GetCurrentPeriodUsage")),
-        copilot_usage_url_override: Some(format!("{base_url}/copilot_internal/user")),
-        openrouter_key_url_override: Some(format!("{base_url}/api/v1/key")),
-        deepseek_balance_url_override: Some(format!("{base_url}/user/balance")),
-        skip_env: true,
-        skip_gh_cli_fallback: true,
-        skip_opencode_cli_fallback: true,
-        include_raw: true,
-        ..FetchConfig::default()
-    };
+    let mut config = FetchConfig::default();
+    config.timeout = Duration::from_secs(5);
+    config.opencode_db_path = Some(db_path);
+    config.claude_credentials_path = Some(claude_creds);
+    config.cursor_auth_path = Some(cursor_auth);
+    config.copilot_hosts_path = Some(copilot_hosts);
+    config.gh_bin = Some(dir.path().join("missing_gh_bin"));
+    config.claude_usage_url_override = Some(format!("{base_url}/api/oauth/usage"));
+    config.cursor_usage_url_override = Some(format!("{base_url}/GetCurrentPeriodUsage"));
+    config.copilot_usage_url_override = Some(format!("{base_url}/copilot_internal/user"));
+    config.openrouter_key_url_override = Some(format!("{base_url}/api/v1/key"));
+    config.deepseek_balance_url_override = Some(format!("{base_url}/user/balance"));
+    config.skip_env = true;
+    config.skip_gh_cli_fallback = true;
+    config.skip_opencode_cli_fallback = true;
+    config.include_raw = true;
 
     let providers = [
         ProviderId::Claude,
@@ -522,4 +520,152 @@ async fn end_to_end_new_providers_mock_http_and_file_discovery() {
     assert_eq!(reports[4].status, ProviderStatus::Ok);
     assert!((reports[4].balance.as_ref().unwrap().balance_usd - 7.25).abs() < 0.01);
     assert_raw_is_sanitized(&reports[4]);
+}
+
+#[test]
+fn json_f64_rejects_non_finite_strings_and_numbers() {
+    use serde_json::json;
+    use usage_left_core::http::json_f64;
+
+    assert_eq!(json_f64(&json!(42.5)), Some(42.5));
+    assert_eq!(json_f64(&json!(" 12.5 ")), Some(12.5));
+    for bad in ["NaN", "nan", "inf", "-inf", "infinity", "not-a-number"] {
+        assert_eq!(json_f64(&json!(bad)), None, "{bad}");
+    }
+    assert_eq!(json_f64(&json!(true)), None);
+    assert_eq!(json_f64(&json!(null)), None);
+}
+
+#[test]
+fn usage_window_guards_non_finite_percents() {
+    use usage_left_core::UsageWindow;
+
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let used = UsageWindow::from_used_percent("w", "W", WindowKind::Monthly, bad, false, None);
+        assert_eq!(used.used_percent, 0.0, "{bad}");
+        assert_eq!(used.remaining_percent, 100.0, "{bad}");
+        assert!(used.used_percent.is_finite() && used.remaining_percent.is_finite());
+
+        let remaining =
+            UsageWindow::from_remaining_percent("w", "W", WindowKind::Monthly, bad, false, None);
+        assert_eq!(remaining.remaining_percent, 0.0, "{bad}");
+        assert_eq!(remaining.used_percent, 100.0, "{bad}");
+        assert!(remaining.remaining_percent.is_finite() && remaining.used_percent.is_finite());
+    }
+}
+
+#[test]
+fn copilot_null_and_empty_snapshots_are_skipped() {
+    let json = r#"{
+        "copilot_plan": "pro",
+        "quota_snapshots": {
+            "premium_interactions": null,
+            "chat": {},
+            "completions": {"entitlement": 200, "remaining": 50, "unlimited": false}
+        }
+    }"#;
+    let report = copilot::parse_copilot_usage_json(json, "test").unwrap();
+    assert_eq!(report.status, ProviderStatus::Ok);
+    assert_eq!(report.windows.len(), 1, "{:?}", report.windows);
+    assert_eq!(report.windows[0].id, "completions");
+    assert!((report.windows[0].remaining_percent - 25.0).abs() < 0.01);
+}
+
+#[test]
+fn claude_discovery_ignores_non_oauth_opencode_rows() {
+    use usage_left_core::credentials::discover_claude_credentials;
+
+    // type:"key" (API key) rows must never be sent to /api/oauth/usage.
+    let key_dir = TempDir::new().unwrap();
+    let key_db = create_test_opencode_db(
+        &key_dir,
+        &[("anthropic", r#"{"type":"key","key":"tok_api_key_test"}"#)],
+    );
+    let mut config = FetchConfig::default();
+    config.skip_env = true;
+    config.opencode_db_path = Some(key_db);
+    config.claude_credentials_path = Some(key_dir.path().join("missing.json"));
+    config.skip_opencode_cli_fallback = true;
+    assert!(discover_claude_credentials(&config).is_empty());
+
+    // type:"oauth" rows are still discovered.
+    let oauth_dir = TempDir::new().unwrap();
+    let oauth_db = create_test_opencode_db(
+        &oauth_dir,
+        &[("anthropic", r#"{"type":"oauth","access":"tok_oauth_test"}"#)],
+    );
+    let mut config2 = FetchConfig::default();
+    config2.skip_env = true;
+    config2.opencode_db_path = Some(oauth_db);
+    config2.claude_credentials_path = Some(oauth_dir.path().join("missing.json"));
+    config2.skip_opencode_cli_fallback = true;
+    assert_eq!(discover_claude_credentials(&config2).len(), 1);
+}
+
+#[test]
+fn sanitize_raw_json_drops_extended_sensitive_keys() {
+    use serde_json::json;
+    use usage_left_core::http::sanitize_raw_json;
+
+    let raw = json!({
+        "organization_id": "org_secret",
+        "workspace_id": "ws_secret",
+        "team_id": "team_secret",
+        "customer_id": "cust_secret",
+        "private_key": "pk_secret",
+        "authorization": "Bearer secret",
+        "session_id": "sess_secret",
+        "credential": "cred_secret",
+        "keystone": "keep-me",
+        "monkey": "keep-me-too",
+        "nested": {"signing_key": "sk_secret", "visible": 1}
+    });
+    let clean = sanitize_raw_json(raw);
+    let text = clean.to_string();
+    for marker in [
+        "org_secret",
+        "ws_secret",
+        "team_secret",
+        "cust_secret",
+        "pk_secret",
+        "Bearer secret",
+        "sess_secret",
+        "cred_secret",
+        "sk_secret",
+    ] {
+        assert!(!text.contains(marker), "leaked {marker}: {text}");
+    }
+    assert_eq!(clean["keystone"], "keep-me");
+    assert_eq!(clean["monkey"], "keep-me-too");
+    assert_eq!(clean["nested"]["visible"], 1);
+}
+
+#[test]
+fn deepseek_non_usd_and_empty_unavailable() {
+    let json = r#"{
+        "is_available": true,
+        "balance_infos": [
+            {"currency": "CNY", "total_balance": "10.00", "granted_balance": "2.00", "topped_up_balance": "8.00"}
+        ]
+    }"#;
+    let report = deepseek::parse_deepseek_balance_json(json, "test").unwrap();
+    let notes = report.notes.join(" ");
+    assert!(notes.contains("CNY 2.00"), "{notes}");
+    assert!(!notes.contains("CNY $"), "{notes}");
+
+    let empty = r#"{"is_available": false, "balance_infos": []}"#;
+    let report2 = deepseek::parse_deepseek_balance_json(empty, "test").unwrap();
+    assert_eq!(report2.status, ProviderStatus::Ok);
+    assert!(report2.notes.iter().any(|n| n == "Balance unavailable"));
+}
+
+#[test]
+fn claude_extra_usage_treats_cents_consistently_and_clamps_negative() {
+    let json = r#"{
+        "extra_usage": {"is_enabled": true, "monthly_limit": 500, "used_credits": -100, "utilization": null}
+    }"#;
+    let report = claude::parse_claude_usage_json(json, "test").unwrap();
+    assert_eq!(report.budgets.len(), 1);
+    assert!((report.budgets[0].limit_usd - 5.0).abs() < 0.01);
+    assert!((report.budgets[0].spent_usd - 0.0).abs() < 0.01);
 }

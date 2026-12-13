@@ -14,12 +14,29 @@ pub fn build_client(timeout: Duration) -> Result<Client, reqwest::Error> {
         .build()
 }
 
+/// Extract a finite `f64` from a JSON number or trimmed numeric string.
+///
+/// Returns `None` for non-numeric values and for non-finite numbers
+/// (`NaN`, `±inf`, including the strings `"NaN"` / `"inf"` which Rust's
+/// `f64` parser otherwise accepts).
+pub fn json_f64(value: &serde_json::Value) -> Option<f64> {
+    let parsed = match value {
+        serde_json::Value::Number(n) => n.as_f64()?,
+        serde_json::Value::String(s) => s.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    parsed.is_finite().then_some(parsed)
+}
+
 /// Recursively remove sensitive keys from a raw JSON value.
 ///
 /// Removes any object entry whose lowercase key contains `token`, `secret`,
 /// `password`, `cookie`, `email`, `user_id`, `userid`, `account_id`,
-/// `accountid`, `org_id`, `orgid`, `analytics_tracking_id`, or `login`, or
-/// that equals `key`, `api_key`, or `apikey`.
+/// `accountid`, `org_id`, `orgid`, `organization_id`, `organizationid`,
+/// `workspace_id`, `workspaceid`, `team_id`, `teamid`, `customer_id`,
+/// `customerid`, `authorization`, `credential`, `session`,
+/// `analytics_tracking_id`, or `login`, or that equals `key` or ends
+/// with `_key` (preserving harmless words like `keystone` / `monkey`).
 pub fn sanitize_raw_json(value: serde_json::Value) -> serde_json::Value {
     match value {
         serde_json::Value::Object(map) => {
@@ -39,7 +56,7 @@ pub fn sanitize_raw_json(value: serde_json::Value) -> serde_json::Value {
 }
 
 fn is_sensitive_key(key: &str) -> bool {
-    const CONTAINS: [&str; 13] = [
+    const CONTAINS: [&str; 24] = [
         "token",
         "secret",
         "password",
@@ -51,12 +68,25 @@ fn is_sensitive_key(key: &str) -> bool {
         "accountid",
         "org_id",
         "orgid",
+        "organization_id",
+        "organizationid",
+        "workspace_id",
+        "workspaceid",
+        "team_id",
+        "teamid",
+        "customer_id",
+        "customerid",
+        "authorization",
+        "credential",
+        "session",
         "analytics_tracking_id",
         "login",
     ];
     let lower = key.to_ascii_lowercase();
     CONTAINS.iter().any(|needle| lower.contains(needle))
-        || matches!(lower.as_str(), "key" | "api_key" | "apikey")
+        || lower == "key"
+        || lower == "apikey"
+        || lower.ends_with("_key")
 }
 
 /// Truncate an HTTP error response body safely for user diagnostics without dumping large HTML.

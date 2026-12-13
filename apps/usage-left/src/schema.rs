@@ -8,14 +8,37 @@ pub fn schema_json() -> String {
         "title": "usage-left output envelope",
         "description": "Envelope emitted by `usage-left --json` (schema_version 1).",
         "type": "object",
-        "required": ["schema_version", "fetched_at", "providers"],
+        "oneOf": [
+            {
+                "required": ["schema_version", "fetched_at", "providers"],
+                "properties": {
+                    "schema_version": { "const": "1", "type": "string" },
+                    "fetched_at": { "type": "string", "format": "date-time" },
+                    "providers": {
+                        "type": "array",
+                        "items": { "$ref": "#/$defs/ProviderReport" }
+                    }
+                }
+            },
+            {
+                "required": ["schema_version", "fetched_at", "provider", "status"],
+                "properties": {
+                    "schema_version": { "const": "1", "type": "string" },
+                    "fetched_at": { "type": "string", "format": "date-time" },
+                    "provider": { "$ref": "#/$defs/ProviderId" },
+                    "status": { "$ref": "#/$defs/ProviderStatus" }
+                }
+            }
+        ],
         "properties": {
             "schema_version": { "const": "1", "type": "string" },
             "fetched_at": { "type": "string", "format": "date-time" },
             "providers": {
                 "type": "array",
                 "items": { "$ref": "#/$defs/ProviderReport" }
-            }
+            },
+            "provider": { "$ref": "#/$defs/ProviderId" },
+            "status": { "$ref": "#/$defs/ProviderStatus" }
         },
         "additionalProperties": true,
         "$defs": defs()
@@ -103,7 +126,7 @@ fn defs() -> Value {
                 "mode": { "type": "string" },
                 "balance_usd": { "type": "number" },
                 "available_usd": { "type": ["number", "null"] },
-                "credit_limit_usd": { "type": "number" }
+                "credit_limit_usd": { "type": ["number", "null"] }
             },
             "additionalProperties": true
         }

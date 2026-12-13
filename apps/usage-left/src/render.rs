@@ -134,7 +134,7 @@ fn bar_string(remaining_percent: f64, fill_color: &str, opts: RenderOptions) -> 
         if bracketed {
             format!("{DIM}[{RESET}{fill_color}{fill_str}{RESET}{DIM}{empty_str}]{RESET}")
         } else {
-            format!("{fill_color}{inner}{RESET}")
+            format!("{fill_color}{fill_str}{RESET}{DIM}{empty_str}{RESET}")
         }
     } else {
         inner
@@ -388,6 +388,15 @@ fn waybar_class(reports: &[ProviderReport], opts: RenderOptions) -> &'static str
             return "warn";
         }
     }
+    let balance_exhausted = reports
+        .iter()
+        .filter(|r| r.status == ProviderStatus::Ok)
+        .any(|r| {
+            r.windows.is_empty() && r.balance.as_ref().is_some_and(|bal| bal.balance_usd <= 0.0)
+        });
+    if balance_exhausted {
+        return "critical";
+    }
     "ok"
 }
 
@@ -425,7 +434,12 @@ fn tmux_segment(report: &ProviderReport, opts: RenderOptions) -> String {
                 };
                 (c, format!("{slug} {:.0}%", win.remaining_percent.round()))
             } else if let Some(bal) = &report.balance {
-                ("green", format!("{slug} ${:.2}", bal.balance_usd))
+                let color = if bal.balance_usd <= 0.0 {
+                    "red"
+                } else {
+                    "green"
+                };
+                (color, format!("{slug} ${:.2}", bal.balance_usd))
             } else {
                 ("green", format!("{slug} ok"))
             }
@@ -524,7 +538,6 @@ pub fn extract_value(
     kind: ValueKind,
     window_filter: Option<&str>,
     now: DateTime<Utc>,
-    _utc: bool,
 ) -> Result<String, String> {
     if kind == ValueKind::Status {
         return Ok(status_slug(report.status).to_owned());
@@ -750,33 +763,33 @@ mod tests {
     fn extract_values() {
         let report = report_with(8.0, false);
         assert_eq!(
-            extract_value(&report, ValueKind::Remaining, None, now(), true).unwrap(),
+            extract_value(&report, ValueKind::Remaining, None, now()).unwrap(),
             "92"
         );
         assert_eq!(
-            extract_value(&report, ValueKind::Used, None, now(), true).unwrap(),
+            extract_value(&report, ValueKind::Used, None, now()).unwrap(),
             "8"
         );
         assert_eq!(
-            extract_value(&report, ValueKind::Reset, None, now(), true).unwrap(),
+            extract_value(&report, ValueKind::Reset, None, now()).unwrap(),
             "in 2h 44m"
         );
         assert_eq!(
-            extract_value(&report, ValueKind::ResetIso, None, now(), true).unwrap(),
+            extract_value(&report, ValueKind::ResetIso, None, now()).unwrap(),
             "2026-12-13T20:44:00Z"
         );
         assert_eq!(
-            extract_value(&report, ValueKind::Status, None, now(), true).unwrap(),
+            extract_value(&report, ValueKind::Status, None, now()).unwrap(),
             "ok"
         );
-        assert!(extract_value(&report, ValueKind::Remaining, Some("nope"), now(), true).is_err());
-        assert!(extract_value(&report, ValueKind::Remaining, Some("5H"), now(), true).is_ok());
-        assert!(extract_value(&report, ValueKind::Balance, None, now(), true).is_err());
+        assert!(extract_value(&report, ValueKind::Remaining, Some("nope"), now()).is_err());
+        assert!(extract_value(&report, ValueKind::Remaining, Some("5H"), now()).is_ok());
+        assert!(extract_value(&report, ValueKind::Balance, None, now()).is_err());
         let nc = ProviderReport::not_configured(ProviderId::Gemini, "none");
         assert_eq!(
-            extract_value(&nc, ValueKind::Status, None, now(), true).unwrap(),
+            extract_value(&nc, ValueKind::Status, None, now()).unwrap(),
             "not-configured"
         );
-        assert!(extract_value(&nc, ValueKind::Remaining, None, now(), true).is_err());
+        assert!(extract_value(&nc, ValueKind::Remaining, None, now()).is_err());
     }
 }

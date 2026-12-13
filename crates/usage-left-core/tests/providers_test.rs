@@ -371,32 +371,30 @@ async fn end_to_end_mock_http_and_sqlite_discovery() {
     assert_eq!(oc_cred.org_id.as_deref(), Some("wrk_test"));
     assert_eq!(oc_cred.org_name.as_deref(), Some("TestOrg"));
 
-    let config = FetchConfig {
-        timeout: Duration::from_secs(5),
-        opencode_db_path: Some(db_path),
-        codex_auth_path: Some(dir.path().join("missing_codex.json")),
-        grok_auth_path: Some(grok_auth),
-        agy_bin: Some(dir.path().join("nonexistent_agy_bin")),
-        opencode_bin: None,
-        opencode_origin_override: Some(base_url.clone()),
-        opencode_console_base_override: Some(format!("{base_url}/console")),
-        openai_usage_url_override: Some(format!("{base_url}/wham/usage")),
-        xai_billing_url_override: Some(format!("{base_url}/v1/billing?format=credits")),
-        xai_management_base_override: Some(base_url.clone()),
-        skip_env: true,
-        skip_opencode_cli_fallback: true,
-        claude_credentials_path: Some(dir.path().join("missing_claude_credentials.json")),
-        cursor_auth_path: Some(dir.path().join("missing_cursor_auth.json")),
-        copilot_hosts_path: Some(dir.path().join("missing_github_copilot_hosts.json")),
-        gh_bin: Some(dir.path().join("missing_gh_bin")),
-        claude_usage_url_override: Some(format!("{base_url}/api/oauth/usage")),
-        cursor_usage_url_override: Some(format!("{base_url}/GetCurrentPeriodUsage")),
-        copilot_usage_url_override: Some(format!("{base_url}/copilot_internal/user")),
-        openrouter_key_url_override: Some(format!("{base_url}/api/v1/key")),
-        deepseek_balance_url_override: Some(format!("{base_url}/user/balance")),
-        skip_gh_cli_fallback: true,
-        ..FetchConfig::default()
-    };
+    let mut config = FetchConfig::default();
+    config.timeout = Duration::from_secs(5);
+    config.opencode_db_path = Some(db_path);
+    config.codex_auth_path = Some(dir.path().join("missing_codex.json"));
+    config.grok_auth_path = Some(grok_auth);
+    config.agy_bin = Some(dir.path().join("nonexistent_agy_bin"));
+    config.opencode_bin = None;
+    config.opencode_origin_override = Some(base_url.clone());
+    config.opencode_console_base_override = Some(format!("{base_url}/console"));
+    config.openai_usage_url_override = Some(format!("{base_url}/wham/usage"));
+    config.xai_billing_url_override = Some(format!("{base_url}/v1/billing?format=credits"));
+    config.xai_management_base_override = Some(base_url.clone());
+    config.skip_env = true;
+    config.skip_opencode_cli_fallback = true;
+    config.claude_credentials_path = Some(dir.path().join("missing_claude_credentials.json"));
+    config.cursor_auth_path = Some(dir.path().join("missing_cursor_auth.json"));
+    config.copilot_hosts_path = Some(dir.path().join("missing_github_copilot_hosts.json"));
+    config.gh_bin = Some(dir.path().join("missing_gh_bin"));
+    config.claude_usage_url_override = Some(format!("{base_url}/api/oauth/usage"));
+    config.cursor_usage_url_override = Some(format!("{base_url}/GetCurrentPeriodUsage"));
+    config.copilot_usage_url_override = Some(format!("{base_url}/copilot_internal/user"));
+    config.openrouter_key_url_override = Some(format!("{base_url}/api/v1/key"));
+    config.deepseek_balance_url_override = Some(format!("{base_url}/user/balance"));
+    config.skip_gh_cli_fallback = true;
 
     let reports = fetch_all(&config, ProviderId::ALL).await;
     server_handle.abort();
@@ -448,14 +446,12 @@ async fn reports_expired_xai_token_cleanly() {
         )],
     );
 
-    let config = FetchConfig {
-        timeout: Duration::from_secs(5),
-        opencode_db_path: Some(db_path),
-        grok_auth_path: Some(dir.path().join("missing_grok.json")),
-        skip_env: true,
-        skip_opencode_cli_fallback: true,
-        ..FetchConfig::default()
-    };
+    let mut config = FetchConfig::default();
+    config.timeout = Duration::from_secs(5);
+    config.opencode_db_path = Some(db_path);
+    config.grok_auth_path = Some(dir.path().join("missing_grok.json"));
+    config.skip_env = true;
+    config.skip_opencode_cli_fallback = true;
 
     let reports = fetch_all(&config, &[ProviderId::Xai]).await;
     assert_eq!(reports[0].status, ProviderStatus::TokenExpired);

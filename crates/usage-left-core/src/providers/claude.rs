@@ -159,11 +159,9 @@ pub fn parse_claude_usage_json(body: &str, source: &str) -> Result<ProviderRepor
         && extra.is_enabled
         && let Some(monthly_limit) = extra.monthly_limit.filter(|v| *v > 0.0)
     {
-        // Anthropic reports `monthly_limit` / `used_credits` in cents for large
-        // values; smaller values are already in dollars.
-        let divisor = if monthly_limit >= 100.0 { 100.0 } else { 1.0 };
-        let limit_usd = monthly_limit / divisor;
-        let used_usd = extra.used_credits.unwrap_or(0.0) / divisor;
+        // Anthropic reports `monthly_limit` / `used_credits` in cents.
+        let limit_usd = monthly_limit / 100.0;
+        let used_usd = (extra.used_credits.unwrap_or(0.0).max(0.0)) / 100.0;
         let used_pct = extra
             .utilization
             .unwrap_or_else(|| used_usd / limit_usd * 100.0)

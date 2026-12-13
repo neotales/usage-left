@@ -204,7 +204,7 @@ pub fn parse_wham_usage_json(
         if credits.unlimited {
             report.notes.push("Unlimited credits".to_owned());
         } else if credits.has_credits
-            && let Some(bal) = credits.balance.as_ref().and_then(parse_balance_value)
+            && let Some(bal) = credits.balance.as_ref().and_then(crate::http::json_f64)
             && bal > 0.0
         {
             report.balance = Some(BalanceInfo {
@@ -302,13 +302,5 @@ fn parse_additional_rate_limits(out: &mut Vec<UsageWindow>, extra: &Value, now: 
             }
         }
         _ => {}
-    }
-}
-
-fn parse_balance_value(val: &Value) -> Option<f64> {
-    match val {
-        Value::String(s) => s.trim().parse().ok(),
-        Value::Number(n) => n.as_f64(),
-        _ => None,
     }
 }

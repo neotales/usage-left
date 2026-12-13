@@ -104,30 +104,12 @@ pub fn parse_cursor_usage_json(body: &str, source: &str) -> Result<ProviderRepor
         .map_err(|e| format!("failed to parse Cursor usage JSON: {e}"))?;
     let mut report = ProviderReport::ok(ProviderId::Cursor, source);
 
-    let start_val = val
-        .get("billingCycleStart")
-        .or_else(|| val.get("billingCycle").and_then(|c| c.get("start")));
-    let end_val = val
-        .get("billingCycleEnd")
-        .or_else(|| val.get("billingCycle").and_then(|c| c.get("end")));
-    let start = start_val.and_then(parse_timestamp_value);
-    let end = end_val.and_then(parse_timestamp_value);
-    let kind = match (start, end) {
-        (Some(s), Some(e)) if e > s => {
-            let secs = u64::try_from((e - s).num_seconds()).unwrap_or(0);
-            if secs > 0 {
-                WindowKind::from_duration_seconds(secs)
-            } else {
-                WindowKind::Monthly
-            }
-        }
-        _ => WindowKind::Monthly,
-    };
+    let (kind, end) = billing_cycle(&val);
 
     if let Some(plan) = val.get("planUsage") {
-        let total = num_field(plan, "totalPercentUsed");
-        let auto = num_field(plan, "autoPercentUsed");
-        let api = num_field(plan, "apiPercentUsed");
+        let total = plan.get("totalPercentUsed").and_then(crate::http::json_f64);
+        let auto = plan.get("autoPercentUsed").and_then(crate::http::json_f64);
+        let api = plan.get("apiPercentUsed").and_then(crate::http::json_f64);
         let used_pct = total.or(auto);
         if let Some(used_pct) = used_pct {
             let mut window = UsageWindow::from_used_percent(
@@ -144,9 +126,10 @@ pub fn parse_cursor_usage_json(body: &str, source: &str) -> Result<ProviderRepor
             {
                 details.push(format!("Auto {a:.1}%, API {b:.1}%"));
             }
-            if let (Some(spent_cents), Some(limit_cents)) =
-                (num_field(plan, "includedSpend"), num_field(plan, "limit"))
-                && limit_cents > 0.0
+            if let (Some(spent_cents), Some(limit_cents)) = (
+                plan.get("includedSpend").and_then(crate::http::json_f64),
+                plan.get("limit").and_then(crate::http::json_f64),
+            ) && limit_cents > 0.0
             {
                 let spent = spent_cents / 100.0;
                 let limit = limit_cents / 100.0;
@@ -164,9 +147,10 @@ pub fn parse_cursor_usage_json(body: &str, source: &str) -> Result<ProviderRepor
                 window.detail = Some(details.join(", "));
             }
             report.windows.push(window);
-        } else if let (Some(spent_cents), Some(limit_cents)) =
-            (num_field(plan, "includedSpend"), num_field(plan, "limit"))
-            && limit_cents > 0.0
+        } else if let (Some(spent_cents), Some(limit_cents)) = (
+            plan.get("includedSpend").and_then(crate::http::json_f64),
+            plan.get("limit").and_then(crate::http::json_f64),
+        ) && limit_cents > 0.0
         {
             let spent = spent_cents / 100.0;
             let limit = limit_cents / 100.0;
@@ -193,7 +177,10 @@ pub fn parse_cursor_usage_json(body: &str, source: &str) -> Result<ProviderRepor
     }
 
     if let Some(spend) = val.get("spendLimitUsage")
-        && let (Some(used), Some(limit)) = (num_field(spend, "used"), num_field(spend, "limit"))
+        && let (Some(used), Some(limit)) = (
+            spend.get("used").and_then(crate::http::json_f64),
+            spend.get("limit").and_then(crate::http::json_f64),
+        )
         && limit > 0.0
     {
         report.notes.push(format!(
@@ -206,10 +193,25 @@ pub fn parse_cursor_usage_json(body: &str, source: &str) -> Result<ProviderRepor
     Ok(report)
 }
 
-fn num_field(value: &Value, key: &str) -> Option<f64> {
-    match value.get(key)? {
-        Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().parse().ok(),
-        _ => None,
-    }
+fn billing_cycle(val: &Value) -> (WindowKind, Option<chrono::DateTime<Utc>>) {
+    let start_val = val
+        .get("billingCycleStart")
+        .or_else(|| val.get("billingCycle").and_then(|c| c.get("start")));
+    let end_val = val
+        .get("billingCycleEnd")
+        .or_else(|| val.get("billingCycle").and_then(|c| c.get("end")));
+    let start = start_val.and_then(parse_timestamp_value);
+    let end = end_val.and_then(parse_timestamp_value);
+    let kind = match (start, end) {
+        (Some(s), Some(e)) if e > s => {
+            let secs = u64::try_from((e - s).num_seconds()).unwrap_or(0);
+            if secs > 0 {
+                WindowKind::from_duration_seconds(secs)
+            } else {
+                WindowKind::Monthly
+            }
+        }
+        _ => WindowKind::Monthly,
+    };
+    (kind, end)
 }

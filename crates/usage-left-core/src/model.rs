@@ -215,7 +215,11 @@ impl UsageWindow {
         limited: bool,
         resets_at: Option<DateTime<Utc>>,
     ) -> Self {
-        let used = used_percent.clamp(0.0, 100.0);
+        let used = if used_percent.is_finite() {
+            used_percent.clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
         let remaining = (100.0 - used).clamp(0.0, 100.0);
         Self {
             id: id.into(),
@@ -239,7 +243,11 @@ impl UsageWindow {
         limited: bool,
         resets_at: Option<DateTime<Utc>>,
     ) -> Self {
-        let remaining = remaining_percent.clamp(0.0, 100.0);
+        let remaining = if remaining_percent.is_finite() {
+            remaining_percent.clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
         let used = (100.0 - remaining).clamp(0.0, 100.0);
         Self {
             id: id.into(),
@@ -413,6 +421,7 @@ impl ProviderReport {
 
 /// Configuration controlling timeouts, credential paths, and endpoint overrides.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct FetchConfig {
     /// Per-provider HTTP/CLI timeout.
     pub timeout: Duration,

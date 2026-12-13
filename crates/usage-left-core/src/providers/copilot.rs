@@ -16,12 +16,12 @@ const DEFAULT_COPILOT_USAGE_URL: &str = "https://api.github.com/copilot_internal
 /// Fetch GitHub Copilot quota from `copilot_internal/user`.
 pub async fn fetch(client: &Client, config: &FetchConfig) -> ProviderReport {
     let mut creds = discover_copilot_credentials(config);
-    if creds.is_empty()
-        && !config.skip_gh_cli_fallback
-        && !config.skip_env
-        && let Some(cred) = fetch_gh_token(config).await
-    {
-        creds.push(cred);
+    let mut gh_tried = false;
+    if creds.is_empty() && !config.skip_gh_cli_fallback {
+        gh_tried = true;
+        if let Some(cred) = fetch_gh_token(config).await {
+            creds.push(cred);
+        }
     }
     if creds.is_empty() {
         return ProviderReport::not_configured(
@@ -36,7 +36,10 @@ pub async fn fetch(client: &Client, config: &FetchConfig) -> ProviderReport {
     let mut saw_expired = false;
     let mut last_source: Option<String> = None;
     let mut last_error: Option<String> = None;
-    for cred in creds {
+    let mut idx = 0;
+    while idx < creds.len() {
+        let cred = &creds[idx];
+        idx += 1;
         let resp_res = client
             .get(url)
             .bearer_auth(cred.token.expose())
@@ -61,19 +64,21 @@ pub async fn fetch(client: &Client, config: &FetchConfig) -> ProviderReport {
                             return report;
                         }
                         Err(err) => {
-                            last_source = Some(cred.source);
+                            last_source = Some(cred.source.clone());
                             last_error = Some(err);
                         }
                     }
-                } else if status.as_u16() == 401 {
-                    saw_expired = true;
-                    last_source = Some(cred.source);
+                } else if status.as_u16() == 401 || status.as_u16() == 403 {
+                    if status.as_u16() == 401 {
+                        saw_expired = true;
+                    }
+                    last_source = Some(cred.source.clone());
                     last_error = Some(format!(
                         "HTTP 401 unauthorized: {}",
                         summarize_error_body(&body)
                     ));
                 } else {
-                    last_source = Some(cred.source);
+                    last_source = Some(cred.source.clone());
                     last_error = Some(format!(
                         "HTTP {}: {}",
                         status.as_u16(),
@@ -82,8 +87,17 @@ pub async fn fetch(client: &Client, config: &FetchConfig) -> ProviderReport {
                 }
             }
             Err(err) => {
-                last_source = Some(cred.source);
+                last_source = Some(cred.source.clone());
                 last_error = Some(format!("request failed: {err}"));
+            }
+        }
+        // All stored credentials failed (including 401/403): try `gh` once.
+        if idx >= creds.len() && !gh_tried && !config.skip_gh_cli_fallback {
+            gh_tried = true;
+            if let Some(gh_cred) = fetch_gh_token(config).await
+                && !creds.iter().any(|c| c.token == gh_cred.token)
+            {
+                creds.push(gh_cred);
             }
         }
     }
@@ -159,12 +173,18 @@ pub fn parse_copilot_usage_json(body: &str, source: &str) -> Result<ProviderRepo
             let Some(snap) = snapshots.get(key) else {
                 continue;
             };
+            if !snap.is_object() {
+                continue;
+            }
             let unlimited = snap
                 .get("unlimited")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let has_quota = snap.get("has_quota").and_then(Value::as_bool);
-            let entitlement = num_field(snap, "entitlement").unwrap_or(0.0);
+            let entitlement = snap
+                .get("entitlement")
+                .and_then(crate::http::json_f64)
+                .unwrap_or(0.0);
             if has_quota == Some(false) && entitlement == 0.0 && !unlimited {
                 continue;
             }
@@ -172,7 +192,20 @@ pub fn parse_copilot_usage_json(body: &str, source: &str) -> Result<ProviderRepo
                 report.notes.push(format!("{label}: unlimited"));
                 continue;
             }
-            let percent_remaining = num_field(snap, "percent_remaining").unwrap_or(0.0);
+            let percent_remaining = snap
+                .get("percent_remaining")
+                .and_then(crate::http::json_f64)
+                .filter(|v| v.is_finite())
+                .or_else(|| {
+                    let remaining = snap
+                        .get("remaining")
+                        .and_then(crate::http::json_f64)
+                        .filter(|v| v.is_finite())?;
+                    (entitlement > 0.0).then_some(remaining / entitlement * 100.0)
+                });
+            let Some(percent_remaining) = percent_remaining.filter(|v| v.is_finite()) else {
+                continue;
+            };
             let mut window = UsageWindow::from_remaining_percent(
                 id,
                 label,
@@ -182,7 +215,10 @@ pub fn parse_copilot_usage_json(body: &str, source: &str) -> Result<ProviderRepo
                 resets_at,
             );
             if entitlement > 0.0 {
-                let remaining = num_field(snap, "remaining").unwrap_or(0.0);
+                let remaining = snap
+                    .get("remaining")
+                    .and_then(crate::http::json_f64)
+                    .unwrap_or(0.0);
                 window.detail = Some(format!(
                     "{} / {} left",
                     format_number(remaining),
@@ -212,14 +248,6 @@ fn parse_reset(val: &Value) -> Option<DateTime<Utc>> {
         }
     }
     None
-}
-
-fn num_field(value: &Value, key: &str) -> Option<f64> {
-    match value.get(key)? {
-        Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().parse().ok(),
-        _ => None,
-    }
 }
 
 fn format_number(v: f64) -> String {

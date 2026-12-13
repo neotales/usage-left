@@ -46,11 +46,12 @@ pub enum OutputFormat {
 )]
 struct Cli {
     /// Providers to query by positional argument.
+    /// Accepts: opencode-go (go), opencode-console (console, opencode), gemini (agy/antigravity), openai (chatgpt/codex), xai (grok/supergrok), claude (anthropic), cursor, copilot (github-copilot), openrouter, deepseek.
     #[arg(value_name = "PROVIDER", num_args = 0..)]
     positional: Vec<ProviderId>,
 
     /// Providers to query (repeatable; defaults to all providers).
-    /// Accepts: opencode-go (go), opencode-console (console), gemini (agy), openai (chatgpt/codex), xai (grok).
+    /// Accepts: opencode-go (go), opencode-console (console, opencode), gemini (agy/antigravity), openai (chatgpt/codex), xai (grok/supergrok), claude (anthropic), cursor, copilot (github-copilot), openrouter, deepseek.
     #[arg(short = 'p', long = "provider", value_name = "PROVIDER")]
     providers: Vec<ProviderId>,
 
@@ -87,11 +88,15 @@ struct Cli {
     compact: bool,
 
     /// Extract a scalar value for a single targeted provider.
-    #[arg(long, value_name = "VALUE")]
+    #[arg(
+        long,
+        value_name = "VALUE",
+        conflicts_with_all = ["format", "json", "compact", "json_compact", "unwrap", "raw"]
+    )]
     value: Option<ValueKind>,
 
     /// Window filter for `--value` (case-insensitive substring).
-    #[arg(long, value_name = "MATCH")]
+    #[arg(long, value_name = "MATCH", requires = "value")]
     window: Option<String>,
 
     /// Quota bar width (clamped to 4..=64).
@@ -175,6 +180,11 @@ impl Cli {
     fn effective_format(&self) -> OutputFormat {
         if self.json {
             OutputFormat::Json
+        } else if self.json_compact {
+            match self.format {
+                Some(OutputFormat::Jsonl) => OutputFormat::Jsonl,
+                _ => OutputFormat::Json,
+            }
         } else if self.compact {
             OutputFormat::Compact
         } else {
@@ -347,6 +357,49 @@ fn exit_code_for(reports: &[ProviderReport], strict: bool) -> ExitCode {
     }
 }
 
+fn format_slug(format: OutputFormat) -> &'static str {
+    match format {
+        OutputFormat::Table => "table",
+        OutputFormat::Compact => "compact",
+        OutputFormat::Json => "json",
+        OutputFormat::Jsonl => "jsonl",
+        OutputFormat::Waybar => "waybar",
+        OutputFormat::Tmux => "tmux",
+        OutputFormat::Bar => "bar",
+    }
+}
+
+fn validate_flags(cli: &Cli) -> Result<(), String> {
+    if cli.json_compact {
+        if cli.compact {
+            return Err("--json-compact conflicts with --compact".to_owned());
+        }
+        if let Some(format) = cli.format
+            && !matches!(format, OutputFormat::Json | OutputFormat::Jsonl)
+        {
+            return Err(format!(
+                "--json-compact conflicts with --format {} (requires json or jsonl output)",
+                format_slug(format)
+            ));
+        }
+    }
+    let format = cli.effective_format();
+    let is_json = matches!(format, OutputFormat::Json | OutputFormat::Jsonl);
+    if cli.unwrap && !is_json {
+        return Err(format!(
+            "--unwrap requires JSON output (got --format {}); use --json or --json-compact",
+            format_slug(format)
+        ));
+    }
+    if cli.raw && !is_json {
+        return Err(format!(
+            "--raw requires JSON output (got --format {}); use --json or --jsonl",
+            format_slug(format)
+        ));
+    }
+    Ok(())
+}
+
 fn validate_single(targeted: &[ProviderId], flag: &str) -> Result<(), String> {
     if targeted.len() == 1 {
         Ok(())
@@ -381,24 +434,26 @@ async fn watch_loop(
         let now = Utc::now();
         let display = owned_display(&reports, explicit, cli.all);
         if let Some(kind) = cli.value {
-            return run_value(&display, kind, cli.window.as_deref(), now, cli.utc);
+            let _ = run_value(&display, kind, cli.window.as_deref(), now);
+            let _ = io::stdout().flush();
+        } else {
+            let clears = use_color
+                && !matches!(
+                    format,
+                    OutputFormat::Json
+                        | OutputFormat::Jsonl
+                        | OutputFormat::Waybar
+                        | OutputFormat::Tmux
+                );
+            if clears {
+                print!("\x1b[2J\x1b[H");
+            }
+            if let Err(err) = write_output(&display, now, render_opts, &output_opts) {
+                eprintln!("usage-left: failed to write output: {err}");
+                return ExitCode::FAILURE;
+            }
+            let _ = io::stdout().flush();
         }
-        let clears = use_color
-            && !matches!(
-                format,
-                OutputFormat::Json
-                    | OutputFormat::Jsonl
-                    | OutputFormat::Waybar
-                    | OutputFormat::Tmux
-            );
-        if clears {
-            print!("\x1b[2J\x1b[H");
-        }
-        if let Err(err) = write_output(&display, now, render_opts, &output_opts) {
-            eprintln!("usage-left: failed to write output: {err}");
-            return ExitCode::FAILURE;
-        }
-        let _ = io::stdout().flush();
         tokio::select! {
             () = tokio::time::sleep(interval) => {}
             _ = tokio::signal::ctrl_c() => return ExitCode::SUCCESS,
@@ -413,6 +468,11 @@ async fn main() -> ExitCode {
     if cli.schema {
         println!("{}", schema_json());
         return ExitCode::SUCCESS;
+    }
+
+    if let Err(err) = validate_flags(&cli) {
+        eprintln!("usage-left: {err}");
+        return ExitCode::FAILURE;
     }
 
     let targeted = cli.targeted();
@@ -437,20 +497,18 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let config = FetchConfig {
-        timeout: Duration::from_secs(cli.timeout.max(1)),
-        opencode_db_path: cli.opencode_db.clone(),
-        codex_auth_path: cli.codex_auth.clone(),
-        grok_auth_path: cli.grok_auth.clone(),
-        agy_bin: cli.agy_bin.clone(),
-        opencode_bin: cli.opencode_bin.clone(),
-        claude_credentials_path: cli.claude_credentials.clone(),
-        cursor_auth_path: cli.cursor_auth.clone(),
-        copilot_hosts_path: cli.copilot_hosts.clone(),
-        gh_bin: cli.gh_bin.clone(),
-        include_raw: cli.raw,
-        ..FetchConfig::default()
-    };
+    let mut config = FetchConfig::default();
+    config.timeout = Duration::from_secs(cli.timeout.max(1));
+    config.opencode_db_path = cli.opencode_db.clone();
+    config.codex_auth_path = cli.codex_auth.clone();
+    config.grok_auth_path = cli.grok_auth.clone();
+    config.agy_bin = cli.agy_bin.clone();
+    config.opencode_bin = cli.opencode_bin.clone();
+    config.claude_credentials_path = cli.claude_credentials.clone();
+    config.cursor_auth_path = cli.cursor_auth.clone();
+    config.copilot_hosts_path = cli.copilot_hosts.clone();
+    config.gh_bin = cli.gh_bin.clone();
+    config.include_raw = cli.raw;
 
     let use_color =
         !cli.no_color && env::var_os("NO_COLOR").is_none() && io::stdout().is_terminal();
@@ -484,7 +542,7 @@ async fn main() -> ExitCode {
     let display = owned_display(&reports, explicit, cli.all);
 
     if let Some(kind) = cli.value {
-        return run_value(&display, kind, cli.window.as_deref(), now, cli.utc);
+        return run_value(&display, kind, cli.window.as_deref(), now);
     }
 
     let output_opts = OutputOptions {
@@ -505,13 +563,12 @@ fn run_value(
     kind: ValueKind,
     window: Option<&str>,
     now: chrono::DateTime<Utc>,
-    utc: bool,
 ) -> ExitCode {
     let Some(report) = reports.first() else {
         eprintln!("usage-left: --value requires exactly 1 targeted provider (got 0)");
         return ExitCode::FAILURE;
     };
-    match extract_value(report, kind, window, now, utc) {
+    match extract_value(report, kind, window, now) {
         Ok(value) => {
             println!("{value}");
             ExitCode::SUCCESS

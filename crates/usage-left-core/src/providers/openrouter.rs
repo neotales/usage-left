@@ -115,8 +115,11 @@ pub fn parse_openrouter_key_json(body: &str, source: &str) -> Result<ProviderRep
         label.map(ToOwned::to_owned)
     };
 
-    let limit = num_field(data, "limit").filter(|v| *v > 0.0);
-    let limit_remaining = num_field(data, "limit_remaining");
+    let limit = data
+        .get("limit")
+        .and_then(crate::http::json_f64)
+        .filter(|v| *v > 0.0);
+    let limit_remaining = data.get("limit_remaining").and_then(crate::http::json_f64);
     let limit_reset = data
         .get("limit_reset")
         .and_then(Value::as_str)
@@ -160,9 +163,18 @@ pub fn parse_openrouter_key_json(body: &str, source: &str) -> Result<ProviderRep
         });
     }
 
-    let daily = num_field(data, "usage_daily").unwrap_or(0.0);
-    let weekly = num_field(data, "usage_weekly").unwrap_or(0.0);
-    let monthly = num_field(data, "usage_monthly").unwrap_or(0.0);
+    let daily = data
+        .get("usage_daily")
+        .and_then(crate::http::json_f64)
+        .unwrap_or(0.0);
+    let weekly = data
+        .get("usage_weekly")
+        .and_then(crate::http::json_f64)
+        .unwrap_or(0.0);
+    let monthly = data
+        .get("usage_monthly")
+        .and_then(crate::http::json_f64)
+        .unwrap_or(0.0);
     if daily > 0.0 || weekly > 0.0 || monthly > 0.0 {
         report.notes.push(format!(
             "Usage: daily ${daily:.2}, weekly ${weekly:.2}, monthly ${monthly:.2}"
@@ -173,12 +185,4 @@ pub fn parse_openrouter_key_json(body: &str, source: &str) -> Result<ProviderRep
     }
 
     Ok(report)
-}
-
-fn num_field(value: &Value, key: &str) -> Option<f64> {
-    match value.get(key)? {
-        Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().parse().ok(),
-        _ => None,
-    }
 }

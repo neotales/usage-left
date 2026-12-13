@@ -552,8 +552,15 @@ fn json_expiry(value: &serde_json::Value, keys: &[&str]) -> Option<DateTime<Utc>
 fn find_oauth_token(value: &serde_json::Value) -> Option<String> {
     match value {
         serde_json::Value::Object(map) => {
-            if let Some(token) = map.get("oauth_token").and_then(serde_json::Value::as_str) {
+            if let Some(token) = map.get("oauth_token").and_then(serde_json::Value::as_str)
+                && !token.trim().is_empty()
+            {
                 return Some(token.to_owned());
+            }
+            if let Some(host) = map.get("github.com")
+                && let Some(token) = find_oauth_token(host)
+            {
+                return Some(token);
             }
             map.values().find_map(find_oauth_token)
         }
@@ -603,7 +610,9 @@ pub fn discover_claude_credentials(config: &FetchConfig) -> Vec<ClaudeCredential
     }
 
     for integration_id in ["anthropic", "claude"] {
-        if let Some(cred) = read_opencode_credential(config, integration_id) {
+        if let Some(cred) = read_opencode_credential(config, integration_id)
+            && cred.kind.eq_ignore_ascii_case("oauth")
+        {
             found.push(ClaudeCredential {
                 token: cred.token,
                 expires_at: cred.expires_at,
@@ -683,15 +692,23 @@ pub fn discover_copilot_credentials(config: &FetchConfig) -> Vec<CopilotCredenti
             candidates.push(dir.join("apps.json"));
         }
     }
+    let mut seen_paths: Vec<PathBuf> = Vec::new();
     for path in candidates {
+        if seen_paths.contains(&path) {
+            continue;
+        }
+        seen_paths.push(path.clone());
         if let Some(parsed) = read_json_file(&path)
             && let Some(token) = find_oauth_token(&parsed).and_then(SecretString::new)
         {
+            let file_label = path.file_name().map_or_else(
+                || "hosts.json".to_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            );
             found.push(CopilotCredential {
                 token,
-                source: "github-copilot hosts.json".to_owned(),
+                source: format!("github-copilot {file_label}"),
             });
-            break;
         }
     }
 
