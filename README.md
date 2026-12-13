@@ -96,6 +96,13 @@ usage-left --watch 60
 - Tokens and secrets are never printed to stdout, stderr, or JSON output.
 - Gemini subscription checks invoke only the official `agy usage --json` binary.
 
+## TODO
+
+- **Bars:** Configurable progress bar styles/widths, tmux/prompt segments, Waybar JSON output, and desktop bar widgets (e.g. Omarchy/Quickshell).
+- **JSON:** Versioned JSON schema, `--json-compact`, streaming NDJSON (`--jsonl`) in `--watch` mode, and redacted `--raw` inspection (base `--json` is already available).
+- **Other providers:** Claude / Anthropic subscriptions, Cursor, GitHub Copilot, and additional API credit providers (OpenRouter, DeepSeek, Z.ai).
+- **Targeting a single provider:** Positional shorthand (e.g. `usage-left gemini`) and single-value output for scripts alongside `-p`/`--provider`.
+
 ## License
 
 MIT — see [LICENSE.md](LICENSE.md).
