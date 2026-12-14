@@ -174,7 +174,7 @@ validate_url() {
     https://*)
       return 0
       ;;
-    http://127.0.0.1:*|http://localhost:*|file://*)
+    http://127.0.0.1:*|http://127.0.0.1/*|http://localhost:*|http://localhost/*|file://*)
       return 0
       ;;
     *)
@@ -187,18 +187,19 @@ download_file() {
   local url="$1"
   local dest="$2"
   local max_bytes="$3"
-  local proto_flags=()
 
   validate_url "${url}"
-  case "${url}" in
-    https://*)
-      proto_flags=(--proto '=https' --tlsv1.2)
-      ;;
-  esac
 
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "${proto_flags[@]}" --max-filesize "${max_bytes}" --output "${dest}" "${url}" \
-      || die "failed to download ${url}"
+    # Bash 3.2 (macOS /bin/bash) + set -u crashes on "${empty_array[@]}";
+    # branch cleanly instead of building a proto_flags array.
+    if [[ "${url}" = https://* ]]; then
+      curl -fsSL --proto '=https' --tlsv1.2 --max-filesize "${max_bytes}" --output "${dest}" "${url}" \
+        || die "failed to download ${url}"
+    else
+      curl -fsSL --max-filesize "${max_bytes}" --output "${dest}" "${url}" \
+        || die "failed to download ${url}"
+    fi
   elif command -v wget >/dev/null 2>&1; then
     if [[ "${url}" = https://* ]]; then
       wget -q --https-only --secure-protocol=TLSv1_2 -O "${dest}" "${url}" \
@@ -363,12 +364,29 @@ verify_checksum() {
 check_tar_safety() {
   local archive="$1"
   local count=0
-  local line first path
+  local line first
 
+  if ! tar -tzf "${archive}" >/dev/null 2>&1; then
+    die "failed to list tar archive: ${archive}"
+  fi
+  # Validate paths directly from the plain listing.
   while IFS= read -r line; do
     count=$((count + 1))
     if [[ "${count}" -gt "${MAX_ARCHIVE_ENTRIES}" ]]; then
       die "archive has too many entries (>${MAX_ARCHIVE_ENTRIES})"
+    fi
+    case "${line}" in
+      /*|*../*|..|*/..|*\\..\\*)
+        die "refusing archive containing unsafe path: ${line}"
+        ;;
+    esac
+  done < <(tar -tzf "${archive}")
+
+  # Validate entry types from the verbose listing: first char must be
+  # '-' (regular) or 'd' (directory); reject 'l'/'h'/devices/etc.
+  while IFS= read -r line; do
+    if [[ -z "${line}" ]]; then
+      continue
     fi
     first="${line:0:1}"
     case "${first}" in
@@ -377,13 +395,7 @@ check_tar_safety() {
         die "refusing archive containing non-regular entry: ${line}"
         ;;
     esac
-    path=$(printf '%s' "${line}" | awk '{print $NF}')
-    case "${path}" in
-      /*|*../*|..|*/..)
-        die "refusing archive containing unsafe path: ${path}"
-        ;;
-    esac
-  done < <(tar -tzf "${archive}" >/dev/null && tar -tvzf "${archive}")
+  done < <(tar -tvzf "${archive}")
 }
 
 extract_archive() {
@@ -397,14 +409,28 @@ extract_archive() {
     tar -xzf "${archive}" -C "${dest_dir}"
   elif [[ "${ext}" = "zip" ]]; then
     if command -v unzip >/dev/null 2>&1; then
-      local bad
-      bad=$(unzip -Z1 "${archive}" | grep -E '(^/|^\.\./|/\.\./|/\.\.$|^\.\.$)' || true)
+      local bad bad_link
+      bad=$(unzip -Z1 "${archive}" | grep -E '(^/|^\.\./|/\.\./|/\.\.$|^\.\.$|^[A-Za-z]:)' || true)
       if [[ -n "${bad}" ]]; then
         die "refusing zip containing unsafe path: ${bad}"
       fi
+      # Reject symlink entries: in `unzip -Z` verbose output the mode
+      # column of a symlink starts with 'l' (e.g. lrwxrwxrwx).
+      bad_link=$(unzip -Z "${archive}" 2>/dev/null | grep -E '^l' || true)
+      if [[ -n "${bad_link}" ]]; then
+        die "refusing zip containing symlink entry: ${bad_link}"
+      fi
       unzip -q -o "${archive}" -d "${dest_dir}"
+    elif command -v tar >/dev/null 2>&1; then
+      # Fall back to tar (Windows ships bsdtar, which handles .zip).
+      local bad_tar
+      bad_tar=$(tar -tf "${archive}" 2>/dev/null | grep -E '(^/|^\.\./|/\.\./|/\.\.$|^\.\.$|^[A-Za-z]:)' || true)
+      if [[ -n "${bad_tar}" ]]; then
+        die "refusing zip containing unsafe path: ${bad_tar}"
+      fi
+      tar -xf "${archive}" -C "${dest_dir}"
     else
-      die "unzip is required to extract .zip archives"
+      die "either unzip or tar is required to extract .zip archives"
     fi
   else
     die "unsupported archive format: ${ext}"
@@ -419,7 +445,8 @@ main() {
     exit 0
   fi
 
-  TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/usage-left-install.XXXXXX")
+  local tmp_base="${TMPDIR:-/tmp}"
+  TMP_DIR=$(mktemp -d "${tmp_base%/}/usage-left-install.XXXXXX")
 
   if [[ -z "${VERSION}" ]]; then
     local latest_file="${TMP_DIR}/latest.txt"
@@ -482,6 +509,7 @@ main() {
     case ":${PATH:-}:" in
       *":${bin_dir}:"*) ;;
       *)
+        # shellcheck disable=SC2016 # $PATH is intentionally literal in the hint
         printf 'Add %s to your PATH:\n  export PATH="%s:$PATH"\n' "${bin_dir}" "${bin_dir}" >&2
         ;;
     esac

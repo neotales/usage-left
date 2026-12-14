@@ -19,8 +19,22 @@ param(
   [switch]$Help
 )
 
+# Save caller's preferences so `irm ... | iex` never permanently mutates the
+# interactive shell; restored in the top-level finally block below.
+$script:SavedErrorActionPreference = $ErrorActionPreference
+$script:SavedProgressPreference = $ProgressPreference
+$script:SavedPSNativeCommandUseErrorActionPreference = $null
+$script:HasPSNativeCommandUseErrorActionPreference = $false
+$nativePrefVar = Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue
+if ($null -ne $nativePrefVar) {
+  $script:HasPSNativeCommandUseErrorActionPreference = $true
+  $script:SavedPSNativeCommandUseErrorActionPreference = $nativePrefVar.Value
+}
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+if ($script:HasPSNativeCommandUseErrorActionPreference) {
+  $PSNativeCommandUseErrorActionPreference = $true
+}
 
 $DefaultReleaseBase = 'https://github.com/neotales/usage-left/releases/download'
 $DefaultLatestUrl = 'https://raw.githubusercontent.com/neotales/usage-left/dev/latest.txt'
@@ -70,13 +84,15 @@ function Test-OnWindows {
 }
 
 function Enable-Tls12 {
+  # PS 5.1 path: ServicePointManager is honoured. PS 7+ HttpClient ignores it,
+  # so Invoke-DownloadFile additionally passes -SslProtocol when available.
   $protocols = [Net.SecurityProtocolType]::Tls12
   foreach ($name in [enum]::GetNames([Net.SecurityProtocolType])) {
     if ($name -eq 'Tls13') {
       $protocols = $protocols -bor [Net.SecurityProtocolType]::Tls13
     }
   }
-  [Net.ServicePointManager]::SecurityProtocol = $protocols
+  try { [Net.ServicePointManager]::SecurityProtocol = $protocols } catch {}
 }
 
 function Assert-SafeUrl([string]$Url) {
@@ -93,6 +109,17 @@ function Invoke-DownloadFile([string]$Url, [string]$OutFile, [int64]$MaxBytes) {
   }
   if ($PSVersionTable.PSVersion.Major -lt 6) {
     $params['UseBasicParsing'] = $true
+  }
+  # PS 7+ uses HttpClient and ignores ServicePointManager; use -SslProtocol
+  # when Invoke-WebRequest supports it (Tls13 only if the runtime enum has it).
+  $iwrParams = (Get-Command Invoke-WebRequest -ErrorAction SilentlyContinue).Parameters
+  if ($null -ne $iwrParams -and $iwrParams.ContainsKey('SslProtocol')) {
+    $sslProtocol = [System.Security.Authentication.SslProtocols]::Tls12
+    $sslNames = [enum]::GetNames([System.Security.Authentication.SslProtocols])
+    if ($sslNames -contains 'Tls13') {
+      $sslProtocol = $sslProtocol -bor [System.Security.Authentication.SslProtocols]::Tls13
+    }
+    $params['SslProtocol'] = $sslProtocol
   }
   Invoke-WebRequest @params
   $len = (Get-Item -LiteralPath $OutFile).Length
@@ -122,11 +149,13 @@ function Get-TargetInfo([bool]$OnWindows, [string]$LibcChoice) {
   $os = ''
   $ext = 'tar.gz'
   $binSuffix = ''
+  $isMacOSVar = Get-Variable -Name IsMacOS -ErrorAction SilentlyContinue
+  $isMacOSPlatform = ($null -ne $isMacOSVar -and [bool]$isMacOSVar.Value)
   if ($OnWindows) {
     $os = 'windows'
     $ext = 'zip'
     $binSuffix = '.exe'
-  } elseif ($IsMacOS) {
+  } elseif ($isMacOSPlatform) {
     $os = 'macos'
   } else {
     $os = 'linux'
@@ -151,10 +180,15 @@ function Get-TargetInfo([bool]$OnWindows, [string]$LibcChoice) {
   if ($os -eq 'linux') {
     $resolvedLibc = $LibcChoice
     if ([string]::IsNullOrWhiteSpace($resolvedLibc)) {
+      $resolvedLibc = 'glibc'
       if (Test-Path -LiteralPath '/etc/alpine-release') {
         $resolvedLibc = 'musl'
-      } else {
-        $resolvedLibc = 'glibc'
+      }
+      if ($resolvedLibc -eq 'glibc') {
+        try {
+          $lddOut = & ldd --version 2>$null | Out-String
+          if ($lddOut -match 'musl') { $resolvedLibc = 'musl' }
+        } catch {}
       }
     }
     if ($resolvedLibc -eq 'musl' -and $arch -ne 'amd64' -and $arch -ne 'arm64') {
@@ -204,25 +238,47 @@ function Expand-SafeZip([string]$ZipPath, [string]$DestDir) {
       throw "usage-left: zip contains too many entries (>$MaxEntries)"
     }
     [int64]$totalBytes = 0
+    $buffer = New-Object byte[] 65536
     foreach ($entry in $zip.Entries) {
       if ([string]::IsNullOrEmpty($entry.Name)) { continue }
+      $entryPath = $entry.FullName
+      # Refuse absolute, drive-qualified, or traversal paths (zip-slip).
+      if ($entryPath -match '^[/\\]' -or $entryPath -match '^[A-Za-z]:' -or $entryPath -match '(^|[/\\])\.\.([/\\]|$)') {
+        throw "usage-left: refusing unsafe zip path: $($entry.FullName)"
+      }
+      # Refuse Unix symlink entries (file type 0xA000 in external attributes).
+      $unixMode = ($entry.ExternalAttributes -shr 16) -band 0xF000
+      if ($unixMode -eq 0xA000) {
+        throw "usage-left: refusing zip symlink entry: $($entry.FullName)"
+      }
       $targetPath = [System.IO.Path]::GetFullPath((Join-Path $DestDir $entry.FullName))
       if (-not $targetPath.StartsWith($destFull, [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "usage-left: refusing unsafe zip path: $($entry.FullName)"
-      }
-      $totalBytes += $entry.Length
-      if ($totalBytes -gt $MaxExtractedBytes) {
-        throw "usage-left: extracted zip size exceeds cap ($MaxExtractedBytes bytes)"
       }
       $parent = [System.IO.Path]::GetDirectoryName($targetPath)
       if (-not (Test-Path -LiteralPath $parent)) {
         New-Item -ItemType Directory -Path $parent -Force | Out-Null
       }
+      if ((Get-Item -LiteralPath $parent).Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        throw "usage-left: refusing zip entry under reparse point: $($entry.FullName)"
+      }
+      if (Test-Path -LiteralPath $targetPath) {
+        if ((Get-Item -LiteralPath $targetPath).Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+          throw "usage-left: refusing zip entry overwriting reparse point: $($entry.FullName)"
+        }
+      }
       $inStream = $entry.Open()
       try {
         $outStream = [System.IO.File]::Open($targetPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
         try {
-          $inStream.CopyTo($outStream)
+          # Enforce the cap on ACTUAL bytes copied, not only declared Length.
+          while (($read = $inStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            $totalBytes += $read
+            if ($totalBytes -gt $MaxExtractedBytes) {
+              throw "usage-left: extracted zip size exceeds cap ($MaxExtractedBytes bytes)"
+            }
+            $outStream.Write($buffer, 0, $read)
+          }
         } finally {
           $outStream.Dispose()
         }
@@ -235,30 +291,88 @@ function Expand-SafeZip([string]$ZipPath, [string]$DestDir) {
   }
 }
 
-function Add-WindowsUserPath([string]$BinDir) {
-  $keyPath = 'HKCU:\Environment'
-  $regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
-  if ($null -eq $regKey) { return }
-  try {
-    $current = $regKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-    $parts = @($current -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-    $normalizedTarget = $BinDir.TrimEnd('\')
-    foreach ($p in $parts) {
-      if ($p.TrimEnd('\').Equals($normalizedTarget, [System.StringComparison]::OrdinalIgnoreCase)) {
-        return
-      }
+function Assert-SafeTar([string]$ArchivePath) {
+  $names = @(& tar -tzf $ArchivePath)
+  if ($LASTEXITCODE -ne 0) { throw 'usage-left: tar listing failed' }
+  if ($names.Count -gt $MaxEntries) {
+    throw "usage-left: tar contains too many entries (>$MaxEntries)"
+  }
+  foreach ($name in $names) {
+    if ([string]::IsNullOrWhiteSpace($name)) { continue }
+    if ($name -match '^[/\\]' -or $name -match '^[A-Za-z]:' -or $name -match '(^|[/\\])\.\.([/\\]|$)') {
+      throw "usage-left: refusing unsafe tar path: $name"
     }
-    $updated = if ([string]::IsNullOrEmpty($current)) { $BinDir } else { "$current;$BinDir" }
-    $regKey.SetValue('Path', $updated, [Microsoft.Win32.RegistryValueKind]::ExpandString)
-    Write-Host "usage-left: added $BinDir to User Path (restart terminal to pick it up)"
-  } finally {
-    $regKey.Dispose()
+  }
+  $verbose = @(& tar -tvzf $ArchivePath)
+  if ($LASTEXITCODE -ne 0) { throw 'usage-left: tar listing failed' }
+  foreach ($line in $verbose) {
+    if ([string]::IsNullOrWhiteSpace($line)) { continue }
+    $first = $line.Substring(0, 1)
+    if ($first -ne '-' -and $first -ne 'd') {
+      throw "usage-left: refusing tar containing non-regular entry: $line"
+    }
   }
 }
 
+function Add-WindowsUserPath([string]$BinDir) {
+  $normalizedTarget = $BinDir.TrimEnd('\')
+  $regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+  if ($null -ne $regKey) {
+    try {
+      # DoNotExpandEnvironmentNames preserves literal %VAR% entries.
+      $current = $regKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+      $parts = @($current -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+      $inRegistry = $false
+      foreach ($p in $parts) {
+        if ($p.TrimEnd('\').Equals($normalizedTarget, [System.StringComparison]::OrdinalIgnoreCase)) {
+          $inRegistry = $true
+          break
+        }
+      }
+      if (-not $inRegistry) {
+        $updated = if ([string]::IsNullOrEmpty($current)) { $BinDir } else { "$current;$BinDir" }
+        $regKey.SetValue('Path', $updated, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+        Write-Host "usage-left: added $BinDir to User Path (restart terminal to pick it up)"
+      }
+    } finally {
+      $regKey.Dispose()
+    }
+  }
+  # Update the current process too, so the binary is usable immediately.
+  $inProcess = $false
+  foreach ($p in @($env:Path -split ';')) {
+    if (-not [string]::IsNullOrWhiteSpace($p) -and $p.TrimEnd('\').Equals($normalizedTarget, [System.StringComparison]::OrdinalIgnoreCase)) {
+      $inProcess = $true
+      break
+    }
+  }
+  if (-not $inProcess) {
+    $env:Path = if ([string]::IsNullOrEmpty($env:Path)) { $BinDir } else { "$($env:Path);$BinDir" }
+  }
+  # Broadcast WM_SETTINGCHANGE so new shells pick up the User Path. Best-effort:
+  # a broadcast failure must never fail the install.
+  try {
+    if ($null -eq ([System.Management.Automation.PSTypeName]'UsageLeft.NativeMethods').Type) {
+      Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace UsageLeft {
+  public static class NativeMethods {
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+    public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+  }
+}
+'@
+    }
+    $result = [UIntPtr]::Zero
+    [void][UsageLeft.NativeMethods]::SendMessageTimeout([IntPtr]0xFFFF, 0x001A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
+  } catch {}
+}
+
+try {
 if ($Help) {
   Write-Usage
-  exit 0
+  return
 }
 
 $onWindows = Test-OnWindows
@@ -319,6 +433,7 @@ try {
   if ($target.Ext -eq 'zip') {
     Expand-SafeZip -ZipPath $archiveFile -DestDir $extractDir
   } else {
+    Assert-SafeTar -ArchivePath $archiveFile
     & tar -xzf $archiveFile -C $extractDir
     if ($LASTEXITCODE -ne 0) { throw "usage-left: tar extraction failed ($LASTEXITCODE)" }
   }
@@ -327,6 +442,10 @@ try {
   $found = Get-ChildItem -LiteralPath $extractDir -Recurse -File -Filter $binFileName | Select-Object -First 1
   if ($null -eq $found) {
     throw "usage-left: expected binary '$binFileName' not found in archive"
+  }
+
+  if ($found.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+    throw "usage-left: refusing to install reparse-point binary: $($found.FullName)"
   }
 
   $binDir = Join-Path $InstallDir 'bin'
@@ -344,11 +463,23 @@ try {
     if ($onWindows) {
       Add-WindowsUserPath -BinDir $binDir
     } else {
-      Write-Host "Add $binDir to your PATH: export PATH=`"$binDir:`$PATH`""
+      Write-Host "Add $binDir to your PATH: export PATH=`"${binDir}:`$PATH`""
     }
   }
 } finally {
   if (Test-Path -LiteralPath $tmpDir) {
     Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
+} finally {
+  # Restore caller's preferences (never permanently mutate an irm|iex shell).
+  if ($null -ne $script:SavedErrorActionPreference) {
+    $ErrorActionPreference = $script:SavedErrorActionPreference
+  }
+  if ($null -ne $script:SavedProgressPreference) {
+    $ProgressPreference = $script:SavedProgressPreference
+  }
+  if ($script:HasPSNativeCommandUseErrorActionPreference) {
+    $PSNativeCommandUseErrorActionPreference = $script:SavedPSNativeCommandUseErrorActionPreference
   }
 }

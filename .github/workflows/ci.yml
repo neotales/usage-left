@@ -32,9 +32,30 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check install.sh syntax
+      - name: Check install.sh syntax & help
         if: runner.os != 'Windows'
-        run: bash -n install.sh
+        run: |
+          bash -n install.sh
+          bash install.sh --help >/dev/null
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck install.sh
+          else
+            echo "shellcheck not installed; skipping"
+          fi
+
+      - name: Check install.ps1 syntax & help
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($exe in @('powershell.exe', 'pwsh')) {
+            $cmd = Get-Command $exe -ErrorAction SilentlyContinue
+            if (-not $cmd) { throw "$exe not found on runner" }
+            & $exe -NoProfile -Command '$tokens = $null; $errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path install.ps1), [ref]$tokens, [ref]$errors); if ($errors.Count -ne 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }'
+            if ($LASTEXITCODE -ne 0) { throw "PowerShell AST parse failed under $exe" }
+            & $exe -NoProfile -File install.ps1 -Help | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "install.ps1 -Help failed under $exe" }
+          }
 
       - uses: ./.github/actions/setup-rust
         with:
