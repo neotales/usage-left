@@ -70,6 +70,216 @@ jobs:
       - name: Test
         run: cargo test --all-targets --all-features
 
+      - name: Installer E2E smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --locked -p usage-left
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
+
+          $cargoToml = Get-Content -LiteralPath Cargo.toml -Raw
+          if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            throw 'Could not extract workspace version from Cargo.toml'
+          }
+          $ver = $Matches[1]
+          $tag = "v$ver"
+          $asset = "usage-left-$ver-windows-amd64.zip"
+
+          $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("usage-left-e2e-" + [System.Guid]::NewGuid().ToString('N'))
+          $stage = Join-Path $tmp 'stage'
+          $relDir = Join-Path $tmp "releases\$tag"
+          New-Item -ItemType Directory -Path $stage, $relDir -Force | Out-Null
+
+          $serverProc = $null
+          $savedEnv = @{
+            USAGE_LEFT_RELEASE_BASE   = $env:USAGE_LEFT_RELEASE_BASE
+            USAGE_LEFT_LATEST_URL     = $env:USAGE_LEFT_LATEST_URL
+            USAGE_LEFT_INSTALL_DIR    = $env:USAGE_LEFT_INSTALL_DIR
+            USAGE_LEFT_NO_MODIFY_PATH = $env:USAGE_LEFT_NO_MODIFY_PATH
+          }
+
+          try {
+            Copy-Item -LiteralPath 'target\debug\usage-left.exe' -Destination (Join-Path $stage 'usage-left.exe')
+            Copy-Item -LiteralPath 'README.md' -Destination (Join-Path $stage 'README.md')
+            Copy-Item -LiteralPath 'LICENSE.md' -Destination (Join-Path $stage 'LICENSE.md')
+
+            $zipPath = Join-Path $relDir $asset
+            Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -Force
+
+            $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+            [System.IO.File]::WriteAllText((Join-Path $relDir 'SHA256SUMS.txt'), "$hash  $asset`n", $utf8NoBom)
+            [System.IO.File]::WriteAllText((Join-Path $tmp 'latest.txt'), "$tag`n", $utf8NoBom)
+
+            $portFile = Join-Path $tmp 'port.txt'
+            $serverScript = Join-Path $tmp 'serve.py'
+            @'
+          import functools
+          import http.server
+          import os
+          import sys
+
+          root, port_file = sys.argv[1], sys.argv[2]
+
+          class QuietHandler(http.server.SimpleHTTPRequestHandler):
+              def log_message(self, format, *args):
+                  pass
+
+          handler = functools.partial(QuietHandler, directory=root)
+          server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
+          tmp_port = port_file + '.tmp'
+          with open(tmp_port, 'w', encoding='utf-8') as f:
+              f.write(str(server.server_address[1]))
+          os.replace(tmp_port, port_file)
+          server.serve_forever()
+          '@ | Set-Content -LiteralPath $serverScript -Encoding UTF8
+
+            $pyCmd = Get-Command python, python3 -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($null -eq $pyCmd) { throw 'python not found on runner' }
+
+            $serverProc = Start-Process -FilePath $pyCmd.Source -ArgumentList @($serverScript, $tmp, $portFile) -PassThru -WindowStyle Hidden
+            $deadline = [DateTime]::UtcNow.AddSeconds(15)
+            while (-not (Test-Path -LiteralPath $portFile)) {
+              if ($serverProc.HasExited) {
+                throw "HTTP server exited prematurely with code $($serverProc.ExitCode)"
+              }
+              if ([DateTime]::UtcNow -gt $deadline) {
+                throw 'Timed out waiting for HTTP server port file'
+              }
+              Start-Sleep -Milliseconds 50
+            }
+            $port = (Get-Content -LiteralPath $portFile -Raw).Trim()
+            if ($port -notmatch '^\d+$') {
+              throw "Invalid HTTP server port: $port"
+            }
+
+            $env:USAGE_LEFT_RELEASE_BASE = "http://127.0.0.1:$port/releases"
+            $env:USAGE_LEFT_LATEST_URL = "http://127.0.0.1:$port/latest.txt"
+            $env:USAGE_LEFT_NO_MODIFY_PATH = '1'
+
+            $iexCmd = @'
+          $ErrorActionPreference = 'Continue'
+          try {
+            Get-Content install.ps1 -Raw | Invoke-Expression
+          } catch {
+            Write-Error $_
+            exit 1
+          }
+          if ($ErrorActionPreference -ne 'Continue') {
+            Write-Error "Expected ErrorActionPreference to be Continue after iex, got: $ErrorActionPreference"
+            exit 1
+          }
+          '@
+            $encodedCmd = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($iexCmd))
+
+            foreach ($exe in @('powershell.exe', 'pwsh')) {
+              $cmd = Get-Command $exe -ErrorAction SilentlyContinue
+              if (-not $cmd) { throw "$exe not found on runner" }
+
+              $prefix = Join-Path $tmp "prefix-$exe"
+              $env:USAGE_LEFT_INSTALL_DIR = $prefix
+
+              & $exe -NoProfile -EncodedCommand $encodedCmd
+              if ($LASTEXITCODE -ne 0) {
+                throw "$exe iex installer failed with exit code $LASTEXITCODE"
+              }
+
+              $installedBin = Join-Path $prefix 'bin\usage-left.exe'
+              if (-not (Test-Path -LiteralPath $installedBin)) {
+                throw "Installed binary not found at $installedBin"
+              }
+              $verOut = (& $installedBin --version) -join "`n"
+              if ($LASTEXITCODE -ne 0) {
+                throw "$installedBin --version failed with exit code $LASTEXITCODE"
+              }
+              if ($verOut -notlike "*usage-left $ver*") {
+                throw "Unexpected --version output for ${exe}: $verOut"
+              }
+              Write-Host "${exe} e2e OK: $verOut"
+            }
+          } finally {
+            foreach ($k in $savedEnv.Keys) {
+              if ($null -eq $savedEnv[$k]) {
+                Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue
+              } else {
+                Set-Item -Path "Env:$k" -Value $savedEnv[$k]
+              }
+            }
+            if ($null -ne $serverProc -and -not $serverProc.HasExited) {
+              Stop-Process -Id $serverProc.Id -Force -ErrorAction SilentlyContinue
+              [void]$serverProc.WaitForExit(5000)
+            }
+            if (Test-Path -LiteralPath $tmp) {
+              Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Installer E2E smoke test (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -p usage-left
+          ver=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ -z "${ver}" ]; then
+            echo "Could not extract version from Cargo.toml" >&2
+            exit 1
+          fi
+          tag="v${ver}"
+
+          uname_s=$(uname -s)
+          uname_m=$(uname -m)
+          case "${uname_s}" in
+            Linux)
+              slug="linux-amd64-glibc"
+              ;;
+            Darwin)
+              case "${uname_m}" in
+                arm64|aarch64) slug="macos-arm64" ;;
+                x86_64|amd64)  slug="macos-amd64" ;;
+                *) echo "Unsupported macOS architecture: ${uname_m}" >&2; exit 1 ;;
+              esac
+              ;;
+            *)
+              echo "Unsupported OS: ${uname_s}" >&2
+              exit 1
+              ;;
+          esac
+
+          tmp=$(mktemp -d)
+          tmp="${tmp%/}"
+          trap 'rm -rf -- "${tmp}"' EXIT
+
+          stage="${tmp}/stage"
+          rel_dir="${tmp}/releases/${tag}"
+          mkdir -p -- "${stage}" "${rel_dir}"
+
+          install -m 0755 target/debug/usage-left "${stage}/usage-left"
+          install -m 0644 README.md "${stage}/README.md"
+          install -m 0644 LICENSE.md "${stage}/LICENSE.md"
+
+          asset="usage-left-${ver}-${slug}.tar.gz"
+          tar -C "${stage}" -czf "${rel_dir}/${asset}" usage-left README.md LICENSE.md
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd "${rel_dir}" && sha256sum "${asset}" > SHA256SUMS.txt)
+          else
+            (cd "${rel_dir}" && shasum -a 256 "${asset}" > SHA256SUMS.txt)
+          fi
+          printf '%s\n' "${tag}" > "${tmp}/latest.txt"
+
+          cat install.sh | USAGE_LEFT_RELEASE_BASE="file://${tmp}/releases" USAGE_LEFT_LATEST_URL="file://${tmp}/latest.txt" USAGE_LEFT_INSTALL_DIR="${tmp}/prefix" USAGE_LEFT_NO_MODIFY_PATH=1 bash
+
+          ver_out=$("${tmp}/prefix/bin/usage-left" --version)
+          echo "e2e --version: ${ver_out}"
+          case "${ver_out}" in
+            *"usage-left ${ver}"*) ;;
+            *)
+              echo "Expected --version output to contain 'usage-left ${ver}', got: ${ver_out}" >&2
+              exit 1
+              ;;
+          esac
+
       - name: Documentation
         env:
           RUSTDOCFLAGS: "-D warnings"

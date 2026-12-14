@@ -111,15 +111,24 @@ function Invoke-DownloadFile([string]$Url, [string]$OutFile, [int64]$MaxBytes) {
     $params['UseBasicParsing'] = $true
   }
   # PS 7+ uses HttpClient and ignores ServicePointManager; use -SslProtocol
-  # when Invoke-WebRequest supports it (Tls13 only if the runtime enum has it).
+  # on HTTPS URLs when Invoke-WebRequest supports it. Resolve the parameter's
+  # actual enum type (it may be non-[Flags] or Nullable<T>).
   $iwrParams = (Get-Command Invoke-WebRequest -ErrorAction SilentlyContinue).Parameters
-  if ($null -ne $iwrParams -and $iwrParams.ContainsKey('SslProtocol')) {
-    $sslProtocol = [System.Security.Authentication.SslProtocols]::Tls12
-    $sslNames = [enum]::GetNames([System.Security.Authentication.SslProtocols])
-    if ($sslNames -contains 'Tls13') {
-      $sslProtocol = $sslProtocol -bor [System.Security.Authentication.SslProtocols]::Tls13
+  if ($Url -match '^https://' -and $null -ne $iwrParams -and $iwrParams.ContainsKey('SslProtocol')) {
+    $paramType = $iwrParams['SslProtocol'].ParameterType
+    $underlying = [System.Nullable]::GetUnderlyingType($paramType)
+    if ($null -ne $underlying) {
+      $paramType = $underlying
     }
-    $params['SslProtocol'] = $sslProtocol
+    $hasFlags = $paramType.IsDefined([System.FlagsAttribute], $false)
+    $sslNames = [enum]::GetNames($paramType)
+    $tls12 = [enum]::Parse($paramType, 'Tls12')
+    if ($hasFlags -and ($sslNames -contains 'Tls13')) {
+      $tls13 = [enum]::Parse($paramType, 'Tls13')
+      $params['SslProtocol'] = [enum]::ToObject($paramType, ($tls12 -bor $tls13))
+    } else {
+      $params['SslProtocol'] = $tls12
+    }
   }
   Invoke-WebRequest @params
   $len = (Get-Item -LiteralPath $OutFile).Length
