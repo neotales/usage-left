@@ -4,12 +4,15 @@
 .DESCRIPTION
   Supports Windows (PowerShell 5.1+ and 7+) as well as Linux and macOS (PowerShell 7+).
   Downloads over HTTPS (TLS 1.2+), verifies SHA256SUMS.txt before extraction, rejects
-  zip-slip paths and symlinks, installs to <InstallDir>\bin\usage-left.exe (or /bin/usage-left),
-  and optionally updates the Windows User Path without expanding %VAR% entries.
+  zip-slip paths and symlinks, installs to <BinDir>\usage-left.exe (default:
+  ~/AppData/Local/Programs/bin on Windows, ~/.local/bin on Unix; respects XDG_BIN_HOME
+  and legacy -InstallDir <prefix>\bin), and optionally updates the Windows User Path
+  without expanding %VAR% entries.
 #>
 [CmdletBinding()]
 param(
   [string]$Version,
+  [string]$BinDir,
   [string]$InstallDir,
   [ValidateSet('', 'glibc', 'musl')]
   [string]$Libc = '',
@@ -48,14 +51,16 @@ function Write-Usage {
   Write-Host @'
 Usage: install.ps1 [options]
 
-Install usage-left from GitHub Releases into <InstallDir>/bin.
+Install usage-left from GitHub Releases into your bin directory.
 Windows: PowerShell 5.1+ and 7+. Linux / macOS: PowerShell 7+.
 Downloads use HTTPS (TLS 1.2+) and verify SHA256SUMS.txt before extraction.
 
 Options:
   -Version <tag>         Release tag (e.g. v0.0.0-alpha.1 or 0.0.0-alpha.1).
                          Default: latest.txt
-  -InstallDir <dir>      Install prefix (default: $HOME\.usage-left on Windows, ~/.local on Unix)
+  -BinDir <dir>          Direct bin directory (overrides -InstallDir and XDG_BIN_HOME;
+                         default: ~/AppData/Local/Programs/bin on Windows, ~/.local/bin on Unix)
+  -InstallDir <dir>      Install prefix; binary goes into <dir>/bin
   -Libc <glibc|musl>     Linux libc flavor (default: auto-detect)
   -ReleaseBase <url>     Override release download base URL
   -LatestUrl <url>       Override latest.txt URL
@@ -64,7 +69,9 @@ Options:
 
 Environment overrides:
   USAGE_LEFT_VERSION          Same as -Version
-  USAGE_LEFT_INSTALL_DIR      Same as -InstallDir
+  USAGE_LEFT_BIN_DIR          Same as -BinDir (direct bin directory)
+  USAGE_LEFT_INSTALL_DIR      Same as -InstallDir (prefix; installs to <dir>/bin)
+  XDG_BIN_HOME                Fallback bin directory when -BinDir/-InstallDir are unset
   USAGE_LEFT_LIBC             Same as -Libc (glibc or musl)
   USAGE_LEFT_RELEASE_BASE     Same as -ReleaseBase
   USAGE_LEFT_LATEST_URL       Same as -LatestUrl
@@ -388,6 +395,7 @@ $onWindows = Test-OnWindows
 Enable-Tls12
 
 if ([string]::IsNullOrWhiteSpace($Version)) { $Version = $env:USAGE_LEFT_VERSION }
+if ([string]::IsNullOrWhiteSpace($BinDir)) { $BinDir = $env:USAGE_LEFT_BIN_DIR }
 if ([string]::IsNullOrWhiteSpace($InstallDir)) { $InstallDir = $env:USAGE_LEFT_INSTALL_DIR }
 if ([string]::IsNullOrWhiteSpace($Libc)) { $Libc = $env:USAGE_LEFT_LIBC }
 if ([string]::IsNullOrWhiteSpace($ReleaseBase)) {
@@ -400,8 +408,17 @@ if (-not $NoModifyPath -and ($env:USAGE_LEFT_NO_MODIFY_PATH -eq '1' -or $env:USA
   $NoModifyPath = $true
 }
 
-if ([string]::IsNullOrWhiteSpace($InstallDir)) {
-  $InstallDir = if ($onWindows) { Join-Path $HOME '.usage-left' } else { Join-Path $HOME '.local' }
+if (-not [string]::IsNullOrWhiteSpace($BinDir)) {
+  $resolvedBinDir = $BinDir
+} elseif (-not [string]::IsNullOrWhiteSpace($InstallDir)) {
+  $resolvedBinDir = Join-Path $InstallDir 'bin'
+} elseif (-not [string]::IsNullOrWhiteSpace($env:XDG_BIN_HOME)) {
+  $resolvedBinDir = $env:XDG_BIN_HOME
+} elseif ($onWindows) {
+  $localAppData = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { $env:LOCALAPPDATA } else { Join-Path $HOME 'AppData\Local' }
+  $resolvedBinDir = Join-Path $localAppData 'Programs\bin'
+} else {
+  $resolvedBinDir = Join-Path (Join-Path $HOME '.local') 'bin'
 }
 
 $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("usage-left-install-" + [System.Guid]::NewGuid().ToString('N'))
@@ -457,9 +474,8 @@ try {
     throw "usage-left: refusing to install reparse-point binary: $($found.FullName)"
   }
 
-  $binDir = Join-Path $InstallDir 'bin'
-  New-Item -ItemType Directory -Path $binDir -Force | Out-Null
-  $destBin = Join-Path $binDir $binFileName
+  New-Item -ItemType Directory -Path $resolvedBinDir -Force | Out-Null
+  $destBin = Join-Path $resolvedBinDir $binFileName
   Copy-Item -LiteralPath $found.FullName -Destination $destBin -Force
 
   if ($onWindows -and (Get-Command Unblock-File -ErrorAction SilentlyContinue)) {
@@ -470,9 +486,9 @@ try {
 
   if (-not $NoModifyPath) {
     if ($onWindows) {
-      Add-WindowsUserPath -BinDir $binDir
+      Add-WindowsUserPath -BinDir $resolvedBinDir
     } else {
-      Write-Host "Add $binDir to your PATH: export PATH=`"${binDir}:`$PATH`""
+      Write-Host "Add $resolvedBinDir to your PATH: export PATH=`"${resolvedBinDir}:`$PATH`""
     }
   }
 } finally {

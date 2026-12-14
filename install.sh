@@ -25,6 +25,7 @@ MAX_ARCHIVE_ENTRIES=256
 
 BIN_NAME="usage-left"
 VERSION="${USAGE_LEFT_VERSION:-}"
+BIN_DIR="${USAGE_LEFT_BIN_DIR:-}"
 INSTALL_DIR="${USAGE_LEFT_INSTALL_DIR:-}"
 LIBC="${USAGE_LEFT_LIBC:-}"
 RELEASE_BASE="${USAGE_LEFT_RELEASE_BASE:-${DEFAULT_RELEASE_BASE}}"
@@ -52,14 +53,16 @@ usage() {
   cat <<'EOF'
 Usage: install.sh [options]
 
-Install usage-left from GitHub Releases into <install-dir>/bin.
+Install usage-left from GitHub Releases into your bin directory.
 Runs on Linux, macOS, and Windows Git Bash / MSYS2 / Cygwin (bash 3.2+).
 Verifies SHA256SUMS.txt before extracting. Never modifies shell profiles.
 
 Options:
   -v, --version <tag>       Release tag (e.g. v0.0.0-alpha.1 or 0.0.0-alpha.1).
                             Default: latest.txt
-  -d, --install-dir <dir>   Install prefix (default: ~/.local)
+  --bin-dir <dir>           Direct bin directory (overrides --install-dir and XDG_BIN_HOME;
+                            default: ~/AppData/Local/Programs/bin on Windows, ~/.local/bin on Unix)
+  -d, --install-dir <dir>   Install prefix; binary goes into <dir>/bin
   --libc <glibc|musl>       Linux libc flavor (default: auto-detect)
   --release-base <url>      Override release download base URL
   --latest-url <url>        Override latest.txt URL
@@ -68,7 +71,9 @@ Options:
 
 Environment overrides:
   USAGE_LEFT_VERSION          Same as --version
-  USAGE_LEFT_INSTALL_DIR      Same as --install-dir
+  USAGE_LEFT_BIN_DIR          Same as --bin-dir (direct bin directory)
+  USAGE_LEFT_INSTALL_DIR      Same as --install-dir (prefix; installs to <dir>/bin)
+  XDG_BIN_HOME                Fallback bin directory when --bin-dir/--install-dir are unset
   USAGE_LEFT_LIBC             Same as --libc (glibc or musl)
   USAGE_LEFT_RELEASE_BASE     Same as --release-base
   USAGE_LEFT_LATEST_URL       Same as --latest-url
@@ -109,6 +114,15 @@ parse_args() {
         ;;
       --version=*)
         VERSION="${1#*=}"
+        shift
+        ;;
+      --bin-dir)
+        [[ $# -ge 2 ]] || die "$1 requires a value"
+        BIN_DIR="$2"
+        shift 2
+        ;;
+      --bin-dir=*)
+        BIN_DIR="${1#*=}"
         shift
         ;;
       -d|--install-dir)
@@ -458,14 +472,29 @@ main() {
   tag=$(validate_tag "${VERSION}")
   bare_version="${tag#v}"
 
-  if [[ -z "${INSTALL_DIR}" ]]; then
-    INSTALL_DIR="${HOME}/.local"
-  fi
-  local bin_dir="${INSTALL_DIR%/}/bin"
-
   local platform os arch libc_suffix ext bin_suffix
   platform=$(detect_platform)
   IFS='|' read -r os arch libc_suffix ext bin_suffix <<< "${platform}"
+
+  local bin_dir
+  if [[ -n "${BIN_DIR}" ]]; then
+    bin_dir="${BIN_DIR}"
+  elif [[ -n "${INSTALL_DIR}" ]]; then
+    bin_dir="${INSTALL_DIR%/}/bin"
+  elif [[ -n "${XDG_BIN_HOME:-}" ]]; then
+    bin_dir="${XDG_BIN_HOME}"
+  elif [[ "${os}" = "windows" ]]; then
+    if [[ -n "${LOCALAPPDATA:-}" ]] && command -v cygpath >/dev/null 2>&1; then
+      bin_dir="$(cygpath -u "${LOCALAPPDATA}")/Programs/bin"
+    else
+      bin_dir="${HOME}/AppData/Local/Programs/bin"
+    fi
+  else
+    bin_dir="${HOME}/.local/bin"
+  fi
+  if [[ "${bin_dir}" != "/" ]]; then
+    bin_dir="${bin_dir%/}"
+  fi
 
   local asset_name="${BIN_NAME}-${bare_version}-${os}-${arch}${libc_suffix}.${ext}"
   local base_trimmed="${RELEASE_BASE%/}"

@@ -95,7 +95,9 @@ jobs:
           $savedEnv = @{
             USAGE_LEFT_RELEASE_BASE   = $env:USAGE_LEFT_RELEASE_BASE
             USAGE_LEFT_LATEST_URL     = $env:USAGE_LEFT_LATEST_URL
+            USAGE_LEFT_BIN_DIR        = $env:USAGE_LEFT_BIN_DIR
             USAGE_LEFT_INSTALL_DIR    = $env:USAGE_LEFT_INSTALL_DIR
+            XDG_BIN_HOME              = $env:XDG_BIN_HOME
             USAGE_LEFT_NO_MODIFY_PATH = $env:USAGE_LEFT_NO_MODIFY_PATH
           }
 
@@ -173,30 +175,63 @@ jobs:
           '@
             $encodedCmd = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($iexCmd))
 
-            foreach ($exe in @('powershell.exe', 'pwsh')) {
+            $tests = @(
+              @{
+                Exe        = 'powershell.exe'
+                Mode       = 'XDG_BIN_HOME'
+                TargetDir  = (Join-Path $tmp 'xdg-bin-ps5')
+                EnvSet     = @{ XDG_BIN_HOME = (Join-Path $tmp 'xdg-bin-ps5') }
+                EnvUnset   = @('USAGE_LEFT_BIN_DIR', 'USAGE_LEFT_INSTALL_DIR')
+              }
+              @{
+                Exe        = 'pwsh'
+                Mode       = 'USAGE_LEFT_INSTALL_DIR'
+                TargetDir  = (Join-Path (Join-Path $tmp 'prefix-pwsh') 'bin')
+                EnvSet     = @{ USAGE_LEFT_INSTALL_DIR = (Join-Path $tmp 'prefix-pwsh') }
+                EnvUnset   = @('USAGE_LEFT_BIN_DIR', 'XDG_BIN_HOME')
+              }
+              @{
+                Exe        = 'pwsh'
+                Mode       = 'USAGE_LEFT_BIN_DIR'
+                TargetDir  = (Join-Path $tmp 'direct-bin-pwsh')
+                EnvSet     = @{
+                  USAGE_LEFT_BIN_DIR     = (Join-Path $tmp 'direct-bin-pwsh')
+                  USAGE_LEFT_INSTALL_DIR = (Join-Path $tmp 'ignored-prefix')
+                  XDG_BIN_HOME           = (Join-Path $tmp 'ignored-xdg')
+                }
+                EnvUnset   = @()
+              }
+            )
+
+            foreach ($t in $tests) {
+              $exe = $t.Exe
               $cmd = Get-Command $exe -ErrorAction SilentlyContinue
               if (-not $cmd) { throw "$exe not found on runner" }
 
-              $prefix = Join-Path $tmp "prefix-$exe"
-              $env:USAGE_LEFT_INSTALL_DIR = $prefix
+              foreach ($k in $t.EnvUnset) {
+                Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue
+              }
+              foreach ($k in $t.EnvSet.Keys) {
+                Set-Item -Path "Env:$k" -Value $t.EnvSet[$k]
+              }
 
               & $exe -NoProfile -EncodedCommand $encodedCmd
               if ($LASTEXITCODE -ne 0) {
-                throw "$exe iex installer failed with exit code $LASTEXITCODE"
+                throw "$exe ($($t.Mode)) iex installer failed with exit code $LASTEXITCODE"
               }
 
-              $installedBin = Join-Path $prefix 'bin\usage-left.exe'
+              $installedBin = Join-Path $t.TargetDir 'usage-left.exe'
               if (-not (Test-Path -LiteralPath $installedBin)) {
-                throw "Installed binary not found at $installedBin"
+                throw "Installed binary not found at $installedBin ($($t.Mode))"
               }
               $verOut = (& $installedBin --version) -join "`n"
               if ($LASTEXITCODE -ne 0) {
                 throw "$installedBin --version failed with exit code $LASTEXITCODE"
               }
               if ($verOut -notlike "*usage-left $ver*") {
-                throw "Unexpected --version output for ${exe}: $verOut"
+                throw "Unexpected --version output for ${exe} ($($t.Mode)): $verOut"
               }
-              Write-Host "${exe} e2e OK: $verOut"
+              Write-Host "${exe} ($($t.Mode)) e2e OK: $verOut"
             }
           } finally {
             foreach ($k in $savedEnv.Keys) {
@@ -268,17 +303,51 @@ jobs:
           fi
           printf '%s\n' "${tag}" > "${tmp}/latest.txt"
 
-          cat install.sh | USAGE_LEFT_RELEASE_BASE="file://${tmp}/releases" USAGE_LEFT_LATEST_URL="file://${tmp}/latest.txt" USAGE_LEFT_INSTALL_DIR="${tmp}/prefix" USAGE_LEFT_NO_MODIFY_PATH=1 bash
+          verify_e2e_bin() {
+            local bin_path="$1"
+            local label="$2"
+            local ver_out
+            ver_out=$("${bin_path}" --version)
+            echo "e2e (${label}) --version: ${ver_out}"
+            case "${ver_out}" in
+              *"usage-left ${ver}"*) ;;
+              *)
+                echo "Expected --version output (${label}) to contain 'usage-left ${ver}', got: ${ver_out}" >&2
+                exit 1
+                ;;
+            esac
+          }
 
-          ver_out=$("${tmp}/prefix/bin/usage-left" --version)
-          echo "e2e --version: ${ver_out}"
-          case "${ver_out}" in
-            *"usage-left ${ver}"*) ;;
-            *)
-              echo "Expected --version output to contain 'usage-left ${ver}', got: ${ver_out}" >&2
-              exit 1
-              ;;
-          esac
+          (
+            unset USAGE_LEFT_BIN_DIR USAGE_LEFT_INSTALL_DIR
+            USAGE_LEFT_RELEASE_BASE="file://${tmp}/releases" \
+              USAGE_LEFT_LATEST_URL="file://${tmp}/latest.txt" \
+              XDG_BIN_HOME="${tmp}/xdg-bin" \
+              USAGE_LEFT_NO_MODIFY_PATH=1 \
+              bash install.sh
+          )
+          verify_e2e_bin "${tmp}/xdg-bin/usage-left" "XDG_BIN_HOME"
+
+          (
+            unset USAGE_LEFT_BIN_DIR XDG_BIN_HOME
+            USAGE_LEFT_RELEASE_BASE="file://${tmp}/releases" \
+              USAGE_LEFT_LATEST_URL="file://${tmp}/latest.txt" \
+              USAGE_LEFT_INSTALL_DIR="${tmp}/prefix" \
+              USAGE_LEFT_NO_MODIFY_PATH=1 \
+              bash install.sh
+          )
+          verify_e2e_bin "${tmp}/prefix/bin/usage-left" "USAGE_LEFT_INSTALL_DIR"
+
+          (
+            USAGE_LEFT_RELEASE_BASE="file://${tmp}/releases" \
+              USAGE_LEFT_LATEST_URL="file://${tmp}/latest.txt" \
+              USAGE_LEFT_BIN_DIR="${tmp}/direct-bin" \
+              USAGE_LEFT_INSTALL_DIR="${tmp}/ignored-prefix" \
+              XDG_BIN_HOME="${tmp}/ignored-xdg" \
+              USAGE_LEFT_NO_MODIFY_PATH=1 \
+              bash < install.sh
+          )
+          verify_e2e_bin "${tmp}/direct-bin/usage-left" "USAGE_LEFT_BIN_DIR"
 
       - name: Documentation
         env:

@@ -38,7 +38,9 @@ Install script environment overrides:
 | Variable                     | Purpose                                                                                      |
 | ---------------------------- | -------------------------------------------------------------------------------------------- |
 | `USAGE_LEFT_VERSION`         | Release tag to install (e.g. `v0.0.0-alpha.1`; default: read from `latest.txt`)              |
-| `USAGE_LEFT_INSTALL_DIR`     | Install prefix (`<dir>/bin/usage-left`; default: `~/.local` on Unix, `$HOME\.usage-left` on Windows) |
+| `USAGE_LEFT_BIN_DIR`         | Direct bin directory (`<dir>/usage-left`; overrides `USAGE_LEFT_INSTALL_DIR` and `XDG_BIN_HOME`) |
+| `USAGE_LEFT_INSTALL_DIR`     | Install prefix (`<dir>/bin/usage-left`; fallback when `USAGE_LEFT_BIN_DIR` is unset)         |
+| `XDG_BIN_HOME`               | Fallback direct bin directory when `USAGE_LEFT_BIN_DIR` and `USAGE_LEFT_INSTALL_DIR` are unset (default: `~/.local/bin` on Linux/macOS, `~/AppData/Local/Programs/bin` on Windows) |
 | `USAGE_LEFT_LIBC`            | Linux libc flavor (`glibc` or `musl`; auto-detected when unset)                              |
 | `USAGE_LEFT_RELEASE_BASE`    | Override release download base URL (default: GitHub Releases for `neotales/usage-left`)      |
 | `USAGE_LEFT_LATEST_URL`      | Override `latest.txt` URL                                                                    |
