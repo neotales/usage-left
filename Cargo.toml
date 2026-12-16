@@ -11,7 +11,7 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT"
 authors = ["Neotales", "x0craft"]
-repository = "https://github.com/neotales/usage-left"
+repository = "https://github.com/vaelworks/usage-left"
 
 [workspace.dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }

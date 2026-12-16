@@ -39,8 +39,8 @@ if ($script:HasPSNativeCommandUseErrorActionPreference) {
   $PSNativeCommandUseErrorActionPreference = $true
 }
 
-$DefaultReleaseBase = 'https://github.com/neotales/usage-left/releases/download'
-$DefaultLatestUrl = 'https://raw.githubusercontent.com/neotales/usage-left/dev/latest.txt'
+$DefaultReleaseBase = 'https://github.com/vaelworks/usage-left/releases/download'
+$DefaultLatestUrl = 'https://raw.githubusercontent.com/vaelworks/usage-left/dev/latest.txt'
 $BinName = 'usage-left'
 $MaxTagLen = 80
 $MaxArchiveBytes = 104857600
@@ -78,8 +78,8 @@ Environment overrides:
   USAGE_LEFT_NO_MODIFY_PATH=1 Same as -NoModifyPath
 
 Examples:
-  irm https://raw.githubusercontent.com/neotales/usage-left/dev/install.ps1 | iex
-  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/neotales/usage-left/dev/install.ps1))) -Version v0.0.0-alpha.1
+  irm https://raw.githubusercontent.com/vaelworks/usage-left/dev/install.ps1 | iex
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/vaelworks/usage-left/dev/install.ps1))) -Version v0.0.0-alpha.1
 '@
 }
 

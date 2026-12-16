@@ -6,7 +6,7 @@
 # Bash 3.2+ compatible (macOS /bin/bash). Verifies SHA256SUMS.txt before extract,
 # rejects symlinks / hardlinks / path traversal, and never edits shell profiles.
 #
-#   curl -fsSL https://raw.githubusercontent.com/neotales/usage-left/dev/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/vaelworks/usage-left/dev/install.sh | bash
 #   USAGE_LEFT_VERSION=v0.0.0-alpha.1 USAGE_LEFT_INSTALL_DIR=~/.local bash install.sh
 
 set -euo pipefail
@@ -14,8 +14,8 @@ set -f
 export LC_ALL=C
 umask 022
 
-DEFAULT_RELEASE_BASE="https://github.com/neotales/usage-left/releases/download"
-DEFAULT_LATEST_URL="https://raw.githubusercontent.com/neotales/usage-left/dev/latest.txt"
+DEFAULT_RELEASE_BASE="https://github.com/vaelworks/usage-left/releases/download"
+DEFAULT_LATEST_URL="https://raw.githubusercontent.com/vaelworks/usage-left/dev/latest.txt"
 
 MAX_TAG_LEN=80
 MAX_LATEST_BYTES=128
@@ -80,8 +80,8 @@ Environment overrides:
   USAGE_LEFT_NO_MODIFY_PATH=1 Same as --no-modify-path
 
 Examples:
-  curl -fsSL https://raw.githubusercontent.com/neotales/usage-left/dev/install.sh | bash
-  curl -fsSL https://raw.githubusercontent.com/neotales/usage-left/dev/install.sh | bash -s -- --version v0.0.0-alpha.1
+  curl -fsSL https://raw.githubusercontent.com/vaelworks/usage-left/dev/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/vaelworks/usage-left/dev/install.sh | bash -s -- --version v0.0.0-alpha.1
 EOF
 }
 

@@ -24,13 +24,13 @@ Check remaining subscription quotas, rolling/hourly/weekly/monthly limits, budge
 Linux, macOS, and Windows Git Bash / MSYS2 / Cygwin:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/neotales/usage-left/dev/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/vaelworks/usage-left/dev/install.sh | bash
 ```
 
 Windows PowerShell (5.1+) and PowerShell 7+ on Linux/macOS:
 
 ```powershell
-irm https://raw.githubusercontent.com/neotales/usage-left/dev/install.ps1 | iex
+irm https://raw.githubusercontent.com/vaelworks/usage-left/dev/install.ps1 | iex
 ```
 
 Install script environment overrides:
@@ -42,7 +42,7 @@ Install script environment overrides:
 | `USAGE_LEFT_INSTALL_DIR`     | Install prefix (`<dir>/bin/usage-left`; fallback when `USAGE_LEFT_BIN_DIR` is unset)         |
 | `XDG_BIN_HOME`               | Fallback direct bin directory when `USAGE_LEFT_BIN_DIR` and `USAGE_LEFT_INSTALL_DIR` are unset (default: `~/.local/bin` on Linux/macOS, `~/AppData/Local/Programs/bin` on Windows) |
 | `USAGE_LEFT_LIBC`            | Linux libc flavor (`glibc` or `musl`; auto-detected when unset)                              |
-| `USAGE_LEFT_RELEASE_BASE`    | Override release download base URL (default: GitHub Releases for `neotales/usage-left`)      |
+| `USAGE_LEFT_RELEASE_BASE`    | Override release download base URL (default: GitHub Releases for `vaelworks/usage-left`)     |
 | `USAGE_LEFT_LATEST_URL`      | Override `latest.txt` URL                                                                    |
 | `USAGE_LEFT_NO_MODIFY_PATH`  | Set to `1` to skip PATH hints (Unix) or User `Path` updates (Windows)                        |
 
